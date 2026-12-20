@@ -1,0 +1,43 @@
+# 依赖目录（体积大，安装后生成）
+node_modules/
+**/node_modules/
+
+# Rust 构建产物（cargo build 后生成）
+**/rust/target/
+**/target/
+
+# 前端 dist/ 是随仓库提供的预构建产物，供直接打开页面使用，故不忽略
+
+# 日志与运行时文件
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.pid
+*.pid.lock
+
+# 测试覆盖率与缓存
+coverage/
+.vitest/
+.cache/
+*.tsbuildinfo
+
+# 本地环境变量
+.env
+.env.*
+!.env.example
+
+# 训练中间权重（保留最终的 models/rl-weights.json）
+**/models/rl-weights.*.json
+
+# 编辑器与操作系统文件
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+*.bak
+*.tmp

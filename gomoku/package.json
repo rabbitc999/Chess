@@ -1,0 +1,28 @@
+{
+  "name": "gomoku-ai",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "五子棋人机对战：HTML/TS 前端 + 零依赖 Rust 后端 + 强化学习自对弈训练",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:rust": "cargo test --release --manifest-path rust/Cargo.toml",
+    "build:rust": "cargo build --release --manifest-path rust/Cargo.toml",
+    "test:all": "npm run typecheck && npm test && npm run test:rust",
+    "backend": "cargo run --release --manifest-path rust/Cargo.toml -- serve --port 18082 --weights models/rl-weights.json",
+    "train": "cargo run --release --manifest-path rust/Cargo.toml -- train --games 10000 --init default --out models/rl-weights.json",
+    "train:scratch": "cargo run --release --manifest-path rust/Cargo.toml -- train --games 1200 --init zero --out models/rl-weights.json",
+    "train:quick": "cargo run --release --manifest-path rust/Cargo.toml -- train --games 400 --init default --out models/rl-weights.json",
+    "serve": "npm run build && npm run backend"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "esbuild": "^0.24.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

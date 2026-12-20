@@ -1,0 +1,28 @@
+{
+  "name": "go-ai",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "围棋人机对战：HTML/TS 前端 + 零依赖 Rust 后端 + 自对弈强化学习训练",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:rust": "cargo test --release --manifest-path rust/Cargo.toml",
+    "test:all": "npm run typecheck && npm test && npm run test:rust",
+    "build:rust": "cargo build --release --manifest-path rust/Cargo.toml",
+    "backend": "cargo run --release --manifest-path rust/Cargo.toml -- serve --port 18083 --weights models/rl-weights.json",
+    "train": "cargo run --release --manifest-path rust/Cargo.toml -- train --games 600 --out models/rl-weights.json",
+    "train:scratch": "cargo run --release --manifest-path rust/Cargo.toml -- train --games 300 --init zero --out models/rl-weights.json",
+    "train:quick": "cargo run --release --manifest-path rust/Cargo.toml -- train --games 60 --out models/rl-weights.json",
+    "simulate": "cargo run --release --manifest-path rust/Cargo.toml -- simulate --games 30"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "esbuild": "^0.24.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

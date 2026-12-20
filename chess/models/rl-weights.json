@@ -1,0 +1,6 @@
+{
+  "material": [0.0000,0.2000,0.0984,0.1296,0.1696,0.1892,0.1615,0.1123],
+  "pst": [0.0000,0.0000,0.0000,0.0000,-0.0238,0.0827,0.1194,0.7107],
+  "meta": {"games": 1500, "baseline_win_rate": 0.8384, "algorithm": "actor-critic REINFORCE+TD"},
+  "tempo": {"min_win_ply": 50, "target_win_ply": 50, "hard_stop_ply": 120}
+}

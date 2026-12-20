@@ -1,0 +1,41 @@
+{
+  "name": "chess-gomoku-ai",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "棋类人机对战合集：中国象棋 + 五子棋 + 围棋（HTML/TS 前端、Rust 后端、自对弈强化学习训练）",
+  "scripts": {
+    "start": "node start.mjs",
+    "build": "npm --prefix chess run build && npm --prefix gomoku run build && npm --prefix go run build",
+    "build:chess": "npm --prefix chess run build",
+    "build:gomoku": "npm --prefix gomoku run build",
+    "build:go": "npm --prefix go run build",
+    "watch:chess": "npm --prefix chess run watch",
+    "watch:gomoku": "npm --prefix gomoku run watch",
+    "watch:go": "npm --prefix go run watch",
+    "typecheck": "npm --prefix chess run typecheck && npm --prefix gomoku run typecheck && npm --prefix go run typecheck",
+    "test": "npm --prefix chess test && npm --prefix gomoku test && npm --prefix go test",
+    "test:rust": "npm --prefix chess run test:rust && npm --prefix gomoku run test:rust && npm --prefix go run test:rust",
+    "test:all": "npm run typecheck && npm test && npm run test:rust",
+    "build:rust": "npm --prefix chess run build:rust && npm --prefix gomoku run build:rust && npm --prefix go run build:rust",
+    "backend:chess": "npm --prefix chess run backend",
+    "backend:gomoku": "npm --prefix gomoku run backend",
+    "backend:go": "npm --prefix go run backend",
+    "train:chess": "npm --prefix chess run train",
+    "train:gomoku": "npm --prefix gomoku run train",
+    "train:go": "npm --prefix go run train",
+    "simulate:chess": "npm --prefix chess run simulate",
+    "simulate:gomoku": "npm --prefix gomoku run simulate",
+    "simulate:go": "npm --prefix go run simulate"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "esbuild": "^0.24.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  },
+  "optionalDependencies": {
+    "@esbuild/win32-x64": "^0.24.2"
+  }
+}

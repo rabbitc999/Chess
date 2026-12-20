@@ -1,0 +1,21 @@
+[package]
+name = "igo-backend"
+version = "1.0.0"
+edition = "2021"
+description = "围棋后端：规则引擎 / 启发式搜索 / 自对弈强化学习训练 / HTTP 服务"
+
+# 刻意不使用任何第三方 crate：cargo build 无需联网下载依赖
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+
+[lib]
+name = "igo_backend"
+path = "src/lib.rs"
+
+[[bin]]
+name = "igo"
+path = "src/main.rs"

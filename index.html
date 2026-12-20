@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>中国象棋 / 五子棋 / 围棋</title>
+<style>
+  :root {
+    --bg: #0f1419;
+    --panel: #1a222b;
+    --line: #34414e;
+    --text: #e8eef4;
+    --muted: #96a5b3;
+    --accent: #4fc3f7;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    display: flex; flex-direction: column;
+  }
+  header {
+    flex: none; display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
+    padding: 10px 18px; background: linear-gradient(180deg, #1b2530, var(--panel));
+    border-bottom: 1px solid var(--line); box-shadow: 0 4px 18px rgba(0,0,0,.3); z-index: 1;
+  }
+  .tabs { display: flex; gap: 8px; }
+  .tab {
+    padding: 8px 18px; border-radius: 8px; border: 1px solid var(--line);
+    background: #1b2530; color: var(--muted); font-size: 13px; cursor: pointer;
+    transition: .18s; white-space: nowrap;
+  }
+  .tab:hover { border-color: var(--accent); color: var(--text); }
+  .tab.active { background: rgba(79,195,247,.16); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  iframe { flex: 1; width: 100%; border: 0; background: var(--bg); }
+  @media (max-width: 720px) {
+    header { gap: 10px; padding: 8px 12px; }
+    .tab { padding: 7px 12px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="tabs" role="tablist" aria-label="选择棋类">
+    <button class="tab active" id="tab-chess" role="tab" aria-selected="true" data-game="chess">中国象棋</button>
+    <button class="tab" id="tab-gomoku" role="tab" aria-selected="false" data-game="gomoku">五子棋</button>
+    <button class="tab" id="tab-go" role="tab" aria-selected="false" data-game="go">围棋</button>
+  </div>
+</header>
+<iframe id="game" title="游戏" src="./chess/index.html"></iframe>
+<script>
+  const frame = document.getElementById('game');
+  const tabs = [...document.querySelectorAll('.tab')];
+  const names = { chess: '中国象棋', gomoku: '五子棋', go: '围棋' };
+  function select(game, pushState = false) {
+    if (!names[game]) game = 'chess';
+    frame.src = './' + game + '/index.html';
+    tabs.forEach(t => {
+      const active = t.dataset.game === game;
+      t.classList.toggle('active', active);
+      t.setAttribute('aria-selected', String(active));
+    });
+    document.title = names[game];
+    try { localStorage.setItem('preferred-game', game); } catch (_) {}
+    if (pushState) {
+      try { history.replaceState(null, '', '?game=' + game); } catch (_) {}
+    }
+  }
+  tabs.forEach(t => t.addEventListener('click', () => select(t.dataset.game, true)));
+  const fromUrl = new URLSearchParams(location.search).get('game');
+  let saved = null;
+  try { saved = localStorage.getItem('preferred-game'); } catch (_) {}
+  select(fromUrl || saved || 'chess');
+</script>
+</body>
+</html>

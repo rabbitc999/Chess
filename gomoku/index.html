@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>五子棋</title>
+<style>
+  :root {
+    --bg: #0f1419;
+    --panel: #1a222b;
+    --panel-2: #222d38;
+    --line: #34414e;
+    --text: #e8eef4;
+    --muted: #96a5b3;
+    --accent: #4fc3f7;
+    --red: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: radial-gradient(circle at 30% 0%, #1d2733, var(--bg) 60%);
+    color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    display: flex; justify-content: center; align-items: flex-start; padding: 28px 16px 48px;
+  }
+  .app { display: flex; gap: 26px; flex-wrap: wrap; justify-content: center; align-items: flex-start; }
+  .board-wrap { position: relative; }
+  canvas {
+    display: block; border-radius: 10px; cursor: pointer; touch-action: none;
+    box-shadow: 0 18px 50px rgba(0,0,0,.45), 0 0 0 1px rgba(255,255,255,.06);
+  }
+  .panel {
+    width: 300px; background: linear-gradient(160deg, var(--panel-2), var(--panel));
+    border: 1px solid var(--line); border-radius: 14px; padding: 20px;
+    box-shadow: 0 14px 40px rgba(0,0,0,.35);
+  }
+  h1 { margin: 0 0 18px; font-size: 22px; letter-spacing: .5px; }
+  .label { font-size: 12px; color: var(--muted); margin: 16px 0 8px; letter-spacing: .5px; }
+  .levels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .levels.colors { grid-template-columns: repeat(2, 1fr); }
+  .level {
+    padding: 10px 4px; text-align: center; border: 1px solid var(--line); border-radius: 8px;
+    background: #1b2530; color: var(--muted); cursor: pointer; font-size: 13px; transition: .18s;
+  }
+  .level:hover { border-color: var(--accent); color: var(--text); }
+  .level.active { background: rgba(79,195,247,.16); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .hidden { display: none !important; }
+  .status {
+    margin: 18px 0; padding: 14px; border-radius: 10px; background: #131b23;
+    border: 1px solid var(--line); font-size: 15px; min-height: 50px; display: flex; align-items: center; gap: 10px;
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); flex: none; }
+  .dot.wait { background: #ffd166; box-shadow: 0 0 10px #ffd166; }
+  .dot.over { background: var(--red); box-shadow: 0 0 10px var(--red); }
+  .row { display: flex; gap: 8px; margin-top: 10px; }
+  button.act {
+    flex: 1; padding: 11px 8px; border-radius: 8px; border: 1px solid var(--line);
+    background: #24303c; color: var(--text); cursor: pointer; font-size: 13px; transition: .18s;
+  }
+  button.act:hover:not(:disabled) { background: #2d3c4a; border-color: var(--accent); }
+  button.act:disabled { opacity: .4; cursor: not-allowed; }
+  button.primary { background: rgba(79,195,247,.18); border-color: var(--accent); color: var(--accent); }
+  .stats { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 14px; font-size: 12px; color: var(--muted); line-height: 1.9; }
+  .stats b { color: var(--text); font-weight: 600; float: right; }
+  .engine { display: inline-block; padding: 3px 8px; border-radius: 20px; font-size: 11px; background: #1b3a2a; color: #7ee2a8; }
+  .engine.ts { background: #3a311b; color: #ffd166; }
+  .toast {
+    position: absolute; left: 50%; top: 18px; transform: translateX(-50%);
+    background: rgba(15,20,25,.92); border: 1px solid var(--line); padding: 8px 16px;
+    border-radius: 8px; font-size: 13px; pointer-events: none; opacity: 0; transition: opacity .25s;
+  }
+  .toast.show { opacity: 1; }
+  @media (max-width: 720px) {
+    body { padding: 12px 8px 30px; }
+    .panel { width: min(100%, 420px); }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="board-wrap">
+    <canvas id="board" width="600" height="600"></canvas>
+    <div class="toast" id="toast"></div>
+  </div>
+  <div class="panel">
+    <h1>五子棋</h1>
+
+    <div class="label">对战模式</div>
+    <div class="levels colors">
+      <div class="level active" data-mode="human">人机对战</div>
+      <div class="level" data-mode="ai">AI 对战</div>
+    </div>
+
+    <div class="label">禁手规则（黑方）</div>
+    <div class="levels colors">
+      <div class="level active" data-forbidden="on">开启</div>
+      <div class="level" data-forbidden="off">关闭</div>
+    </div>
+
+    <div class="human-only">
+      <div class="label">你的执棋</div>
+      <div class="levels colors">
+        <div class="level active" data-color="black">黑棋（先手）</div>
+        <div class="level" data-color="white">白棋（后手）</div>
+      </div>
+    </div>
+
+    <div class="human-only">
+      <div class="label">AI 难度</div>
+      <div class="levels">
+        <div class="level" data-level="easy">简单</div>
+        <div class="level active" data-level="medium">中等</div>
+        <div class="level" data-level="hard">困难</div>
+      </div>
+    </div>
+
+    <div class="ai-only hidden">
+      <div class="label">落子速度</div>
+      <div class="levels colors" id="speedRow">
+        <div class="level active" data-speed="1000">1 秒 / 步</div>
+        <div class="level" data-speed="500">0.5 秒 / 步</div>
+      </div>
+    </div>
+
+    <div class="status" id="status"><span class="dot"></span><span id="statusText">轮到你落子</span></div>
+
+    <div class="row">
+      <button class="act primary" id="newGame">新开一局</button>
+      <button class="act human-only" id="undo">悔棋</button>
+    </div>
+    <div class="row">
+      <button class="act human-only" id="hint">提示一步</button>
+      <button class="act ai-only hidden" id="showResult">显示结果</button>
+    </div>
+  </div>
+</div>
+<script src="dist/app.js"></script>
+</body>
+</html>
