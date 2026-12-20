@@ -77,15 +77,6 @@
       </div>
     </div>
 
-    <div class="human-only">
-      <div class="label">AI 难度</div>
-      <div class="levels">
-        <div class="level" data-level="easy">简单</div>
-        <div class="level active" data-level="medium">中等</div>
-        <div class="level" data-level="hard">困难</div>
-      </div>
-    </div>
-
     <div class="ai-only hidden">
       <div class="label">落子速度</div>
       <div class="levels colors" id="speedRow">
@@ -112,6 +103,9 @@
     <div class="stats">
       <div>提子 · 黑 <b id="capBlack">0</b></div>
       <div>提子 · 白 <b id="capWhite">0</b></div>
+      <div class="ai-only hidden" id="gameStats" style="margin-top:8px;border-top:1px solid var(--line);padding-top:8px">
+        对局统计（AI 对战累计，不设步数上限）<b id="statsBody" style="float:none;display:block;margin-top:4px">尚无结束的对局</b>
+      </div>
     </div>
   </div>
 </div>

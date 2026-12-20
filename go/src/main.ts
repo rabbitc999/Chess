@@ -1,7 +1,7 @@
-import { chooseMove, detectBackend, levelLabel, SPECTATOR_NOISE } from './ai.js';
+import { chooseMove, detectBackend } from './ai.js';
 import { PASS } from './types.js';
 import { GoSession } from './session.js';
-import { BLACK, Color, Level, WHITE, opposite, rc } from './types.js';
+import { BLACK, Color, WHITE, opposite, rc } from './types.js';
 
 const canvas = document.getElementById('board') as HTMLCanvasElement;
 const ctx = canvas.getContext('2d')!;
@@ -14,13 +14,13 @@ const markDeadBtn = document.getElementById('markDead') as HTMLButtonElement;
 const capBlack = document.getElementById('capBlack')!;
 const capWhite = document.getElementById('capWhite')!;
 const engineTag = document.getElementById('engineTag');
+const statsBody = document.getElementById('statsBody');
 
 const session = new GoSession();
 const PAD = 30;
 const STEP = (canvas.width - PAD * 2) / 18;
 let mode: 'human' | 'ai' = 'human';
 let playerColor: Color = BLACK;
-let level: Level = 'medium';
 let autoIntervalMs = 1000;
 let gameId = 0;
 let thinking = false;
@@ -33,6 +33,25 @@ let engine: 'rust' | 'ts' = 'ts';
 
 const stepLabel = () => (autoIntervalMs === 500 ? '半秒' : '1 秒');
 const px = (c: number) => PAD + c * STEP;
+
+// AI 对战手数统计：不设上限，仅累计并展示
+let finishedGames = 0;
+let totalMoves = 0;
+let minMoves = Infinity;
+let maxMoves = 0;
+function renderStats(): void {
+  if (!statsBody) return;
+  if (finishedGames === 0) { statsBody.textContent = '尚无结束的对局'; return; }
+  statsBody.innerHTML = `已结束 <b>${finishedGames}</b> 局 · 平均 <b>${(totalMoves / finishedGames).toFixed(1)}</b> 手`
+    + ` · 最短 <b>${minMoves}</b> · 最长 <b>${maxMoves}</b>`;
+}
+function recordFinishedGame(moves: number): void {
+  finishedGames++;
+  totalMoves += moves;
+  minMoves = Math.min(minMoves, moves);
+  maxMoves = Math.max(maxMoves, moves);
+  renderStats();
+}
 
 function showToast(msg: string): void {
   toast.textContent = msg;
@@ -123,21 +142,10 @@ function render(): void {
   canvas.style.cursor = marking ? 'crosshair' : 'pointer';
 }
 
-function nextSeed(): number {
-  return (Date.now() ^ (gameId * 0x9E3779B1) ^ (session.history.length * 0x85EBCA6B)) >>> 0;
-}
-
-function levelFor(): Level {
-  if (mode === 'ai') {
-    const all: Level[] = ['easy', 'medium', 'hard'];
-    return all[Math.floor(Math.random() * all.length)];
-  }
-  return level;
-}
-
 function updateModeUI(): void {
   document.querySelectorAll<HTMLElement>('.human-only').forEach(el => el.classList.toggle('hidden', mode === 'ai'));
   document.querySelectorAll<HTMLElement>('.ai-only').forEach(el => el.classList.toggle('hidden', mode !== 'ai'));
+  if (mode === 'ai') renderStats();
 }
 
 function stopAuto(): void {
@@ -153,6 +161,7 @@ function scheduleAuto(): void {
 function finishGame(): void {
   stopAuto();
   marking = false;
+  if (mode === 'ai') recordFinishedGame(session.history.length);
   const result = session.result();
   setStatus(result ? `${session.status()}` : '本局结束', 'over');
   showToast('对局结束：可标记死子后重新结算，或新开一局');
@@ -163,7 +172,6 @@ async function aiTurn(): Promise<void> {
   if (session.over || thinking) return;
   const myGame = gameId;
   const mover = session.side;
-  const lv = levelFor();
   thinking = true;
   setStatus(mode === 'ai' ? `${mover === BLACK ? '黑棋' : '白棋'} AI 正在思考…` : 'AI 正在思考…', 'wait');
   await new Promise(res => setTimeout(res, mode === 'ai' ? 40 : 120));
@@ -179,7 +187,7 @@ async function aiTurn(): Promise<void> {
       if (mode === 'ai') scheduleAuto();
       return;
     }
-    const result = await chooseMove(session.board, mover, lv, nextSeed(), SPECTATOR_NOISE[lv]);
+    const result = await chooseMove(session.board, mover);
     if (myGame !== gameId) return;
     engine = result.engine;
     let err = session.play(result.pos);
@@ -268,14 +276,6 @@ document.querySelectorAll<HTMLElement>('.level[data-color]').forEach(el => {
   });
 });
 
-document.querySelectorAll<HTMLElement>('.level[data-level]').forEach(el => {
-  el.addEventListener('click', () => {
-    level = el.dataset.level as Level;
-    document.querySelectorAll('.level[data-level]').forEach(x => x.classList.toggle('active', x === el));
-    showToast(`难度已切换为「${levelLabel(level)}」`);
-  });
-});
-
 document.querySelectorAll<HTMLElement>('.level[data-speed]').forEach(el => {
   el.addEventListener('click', () => {
     autoIntervalMs = el.dataset.speed === '500' ? 500 : 1000;
@@ -324,7 +324,7 @@ hintBtn.addEventListener('click', async () => {
   thinking = true;
   setStatus('正在计算提示…', 'wait');
   try {
-    const r = await chooseMove(session.board, session.side, level, nextSeed(), 0);
+    const r = await chooseMove(session.board, session.side);
     engine = r.engine;
     hintPos = r.pos;
     render();
@@ -356,14 +356,13 @@ async function fastForwardToEnd(): Promise<void> {
   try {
     while (myGame === gameId && !session.over && guard++ < 400) {
       const mover = session.side;
-      const lv = levelFor();
       if (session.shouldAiPass()) {
         session.play(PASS);
         render();
         if (session.over) break;
         continue;
       }
-      const result = await chooseMove(session.board, mover, lv, nextSeed(), SPECTATOR_NOISE[lv]);
+      const result = await chooseMove(session.board, mover);
       if (myGame !== gameId) return;
       engine = result.engine;
       if (session.play(result.pos)) session.play(PASS);

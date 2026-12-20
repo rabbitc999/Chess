@@ -6,7 +6,6 @@ export const WHITE = 2;
 
 export type Board = Uint8Array;
 export type Color = 1 | 2;
-export type Level = 'easy' | 'medium' | 'hard';
 
 export const idx = (r: number, c: number): number => r * N + c;
 export const rc = (p: number): [number, number] => [Math.floor(p / N), p % N];

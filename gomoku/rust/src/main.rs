@@ -48,6 +48,33 @@ fn main() {
                 report.win_rate_after * 100.0, report.avg_plies, report.min_plies
             );
         }
+        "train-nnue" => {
+            let cfg = gomoku_backend::train_nnue::TrainConfig {
+                games: arg("--games", "300").parse().unwrap_or(300),
+                max_plies: arg("--max-plies", "160").parse().unwrap_or(160),
+                seed: arg("--seed", "20261218").parse().unwrap_or(20261218),
+                out: arg("--out", "models/rl-weights.json"),
+                init_from: arg("--init-from", ""),
+            };
+            let report = gomoku_backend::train_nnue::train(&cfg);
+            println!("[摘要] NNUE {} 局 | {} 样本 | MSE {:.4} -> {:.4} | 输出 {}",
+                report.games, report.samples, report.mse_before, report.mse_after, report.out);
+        }
+        "train-stream" => {
+            let cfg = gomoku_backend::train_nnue::TrainConfig {
+                games: arg("--games", "300").parse().unwrap_or(300),
+                max_plies: arg("--max-plies", "160").parse().unwrap_or(160),
+                seed: arg("--seed", "20261218").parse().unwrap_or(20261218),
+                out: arg("--out", "models/rl-weights.json"),
+                init_from: arg("--init-from", ""),
+            };
+            let chunk: u32 = arg("--chunk", "200").parse().unwrap_or(200);
+            let epochs: usize = arg("--epochs", "3").parse().unwrap_or(3);
+            let ckpt: u32 = arg("--ckpt", "10000").parse().unwrap_or(10000);
+            let report = gomoku_backend::train_nnue::train_stream(&cfg, chunk, epochs, ckpt);
+            println!("[摘要] 流式 NNUE {} 局 | {} 样本 | MSE {:.4} -> {:.4} | 输出 {}",
+                report.games, report.samples, report.mse_before, report.mse_after, report.out);
+        }
         "simulate" => {
             let weights = load_weights(&arg("--weights", "models/rl-weights.json"));
             let games: usize = arg("--games", "100").parse().unwrap_or(100);

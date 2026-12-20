@@ -1,21 +1,12 @@
-// 前端 TS 引擎对战手数模拟（与浏览器回退路径一致）
+// 前端 TS 引擎对战手数模拟（与浏览器一致：统一最强搜索，无噪声、无节奏限制）
 import { initialBoard, doMove } from '../src/board.js';
 import { Engine } from '../src/search.js';
 import { legalMoves, gameStatus } from '../src/moves.js';
-import { trainedWeights, TEMPO, Level } from '../src/ai.js';
-import { evaluateRed } from '../src/evaluation.js';
+import { trainedWeights } from '../src/ai.js';
 import { BLACK, RED, Color, EMPTY } from '../src/types.js';
-
-const LEVELS: { level: Level; depth: number; noise: number }[] = [
-  { level: 'easy', depth: 1, noise: 160 },
-  { level: 'medium', depth: 2, noise: 30 },
-  { level: 'hard', depth: 3, noise: 0 },
-];
 
 function simulate(games: number, seed: number) {
   const w = trainedWeights();
-  let s = seed >>> 0;
-  const rand = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 0x100000000; };
   let total = 0, min = Infinity, max = 0, short = 0;
   let rw = 0, bw = 0, draw = 0;
 
@@ -32,24 +23,16 @@ function simulate(games: number, seed: number) {
         else draw++;
         break;
       }
-      if (plies >= TEMPO.hardStopPly) {
-        const adv = evaluateRed(board, w);
-        if (adv > 0.03) rw++;
-        else if (adv < -0.03) bw++;
-        else draw++;
-        break;
-      }
-      const cfg = LEVELS[Math.floor(rand() * LEVELS.length)];
       const engine = new Engine(w);
       const res = engine.search(board, side, {
-        weights: w, maxDepth: cfg.depth, noise: cfg.noise, timeLimitMs: 0,
-        pace: { ply: plies, minWinPly: TEMPO.minWinPly, targetWinPly: TEMPO.targetWinPly },
+        weights: w, maxDepth: 3, timeLimitMs: 0,
       });
       const legal = legalMoves(board, side);
       const mv = legal.find(m => m.from === res.move.from && m.to === res.move.to) ?? legal[0];
       halfmove = doMove(board, mv) !== EMPTY ? 0 : halfmove + 1;
       side = side === RED ? BLACK : RED;
       plies++;
+      // 纯技术性死循环安全阀（非节奏控制）
       if (plies >= 600) { draw++; break; }
     }
     total += plies; min = Math.min(min, plies); max = Math.max(max, plies);

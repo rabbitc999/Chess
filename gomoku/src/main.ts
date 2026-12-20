@@ -1,8 +1,8 @@
-import { chooseMove, detectBackend, levelLabel } from './ai.js';
+import { chooseMove, detectBackend } from './ai.js';
 import { forbiddenKind, forbiddenLabel } from './forbidden.js';
 import { emptyBoard, gameOver } from './engine.js';
 import { resultSummary, sideAfterMoves, undoCount, winnerLabel } from './session.js';
-import { BLACK, Board, Color, EMPTY, Level, N, opposite, rc, WHITE } from './types.js';
+import { BLACK, Board, Color, EMPTY, N, opposite, rc, WHITE } from './types.js';
 
 // ---- DOM ----
 const canvas = document.getElementById('board') as HTMLCanvasElement;
@@ -12,26 +12,17 @@ const statusText = document.getElementById('statusText')!;
 const toast = document.getElementById('toast')!;
 const hintBtn = document.getElementById('hint') as HTMLButtonElement;
 const showResultBtn = document.getElementById('showResult') as HTMLButtonElement;
+const statsBody = document.getElementById('statsBody');
 
 const PAD = 30;
 const STEP = (canvas.width - PAD * 2) / (N - 1);
 let autoIntervalMs = 1000; // AI 对战落子间隔：1000ms（1 秒）或 500ms（半秒）
-
-// 观赏性扰动：各档都在最优走法附近随机选，让每盘棋都不同。
-// 人机对战与 AI 对战都会注入；提示功能仍用最优解，不参与扰动。
-const SPECTATOR_NOISE: Record<Level, number> = { easy: 0.55, medium: 0.35, hard: 0.22 };
-
-/** 每步生成不同的随机种子：时间 + 局号 + 步数，保证同一开局每盘走出不同棋 */
-function nextSeed(): number {
-  return (Date.now() ^ (gameId * 0x9E3779B1) ^ (history.length * 0x85EBCA6B)) >>> 0;
-}
 
 let board: Board = emptyBoard();
 let history: number[] = [];
 let mode: 'human' | 'ai' = 'human';
 let playerColor: Color = BLACK;
 let side: Color = BLACK;
-let level: Level = 'medium';
 let forbidden = true; // 黑方三三 / 四四 / 长连禁手，默认开启
 let winner: Color | 0 | null = null;
 let gameId = 0;
@@ -47,6 +38,25 @@ const stoneName = (c: Color): string => (c === BLACK ? '黑棋' : '白棋');
 const stepLabel = (): string => (autoIntervalMs === 500 ? '半秒' : '1 秒');
 
 function px(c: number): number { return PAD + c * STEP; }
+
+// AI 对战手数统计：不设上限，仅累计并展示
+let finishedGames = 0;
+let totalMoves = 0;
+let minMoves = Infinity;
+let maxMoves = 0;
+function renderStats(): void {
+  if (!statsBody) return;
+  if (finishedGames === 0) { statsBody.textContent = '尚无结束的对局'; return; }
+  statsBody.innerHTML = `已结束 <b>${finishedGames}</b> 局 · 平均 <b>${(totalMoves / finishedGames).toFixed(1)}</b> 手`
+    + ` · 最短 <b>${minMoves}</b> · 最长 <b>${maxMoves}</b>`;
+}
+function recordFinishedGame(moves: number): void {
+  finishedGames++;
+  totalMoves += moves;
+  minMoves = Math.min(minMoves, moves);
+  maxMoves = Math.max(maxMoves, moves);
+  renderStats();
+}
 
 function showToast(msg: string): void {
   toast.textContent = msg;
@@ -146,18 +156,10 @@ function updateStats(_nodes = 0, _ms = 0): void {
   // 统计面板已移除，保留空实现以兼容调用点
 }
 
-function levelFor(_color: Color): Level {
-  // AI 对战：每步随机选一档难度，界面不显示；人机对战用玩家所选难度
-  if (mode === 'ai') {
-    const all: Level[] = ['easy', 'medium', 'hard'];
-    return all[Math.floor(Math.random() * all.length)];
-  }
-  return level;
-}
-
 function updateModeUI(): void {
   document.querySelectorAll<HTMLElement>('.human-only').forEach(el => el.classList.toggle('hidden', mode === 'ai'));
   document.querySelectorAll<HTMLElement>('.ai-only').forEach(el => el.classList.toggle('hidden', mode !== 'ai'));
+  if (mode === 'ai') renderStats();
 }
 
 function stopAuto(): void {
@@ -182,12 +184,7 @@ async function aiTurn(): Promise<void> {
   await new Promise(res => setTimeout(res, mode === 'ai' ? 60 : 180));
   try {
     if (myGame !== gameId) return;
-    const moverLevel = levelFor(mover);
-    // 人机对战与 AI 对战都注入动态种子 + 观赏性噪声，让每盘棋都不同
-    const result = await chooseMove(
-      board, mover, moverLevel, nextSeed(), SPECTATOR_NOISE[moverLevel],
-      history.length, mode === 'ai', forbidden,
-    );
+    const result = await chooseMove(board, mover, forbidden);
     if (myGame !== gameId) return;
     if (board[result.pos] !== EMPTY
       || (forbidden && mover === BLACK && forbiddenKind(board, result.pos, mover))) {
@@ -205,7 +202,7 @@ async function aiTurn(): Promise<void> {
     if (over !== null) {
       finished = true;
       winner = over;
-      if (mode === 'ai') stopAuto();
+      if (mode === 'ai') { stopAuto(); recordFinishedGame(history.length); }
       setStatus(
         mode === 'ai'
           ? (over === 0 ? '和棋：棋盘已满' : `${stoneName(over)}获胜`)
@@ -316,14 +313,6 @@ document.querySelectorAll<HTMLElement>('.level[data-color]').forEach(el => {
   });
 });
 
-document.querySelectorAll<HTMLElement>('.level[data-level]').forEach(el => {
-  el.addEventListener('click', () => {
-    level = el.dataset.level as Level;
-    document.querySelectorAll('.level[data-level]').forEach(x => x.classList.toggle('active', x === el));
-    showToast(`难度已切换为「${levelLabel(level)}」`);
-  });
-});
-
 document.getElementById('newGame')!.addEventListener('click', () => {
   resetGame(mode === 'ai' ? 'AI 对战重新开始' : (playerColor === BLACK ? '新开一局，你执黑先行' : '新开一局，AI 执黑先手'));
 });
@@ -361,7 +350,7 @@ hintBtn.addEventListener('click', async () => {
   thinking = true;
   setStatus('正在计算提示…', 'wait');
   try {
-    const r = await chooseMove(board, side, level, undefined, undefined, 0, false, forbidden);
+    const r = await chooseMove(board, side, forbidden);
     hintPos = r.pos;
     updateStats(r.nodes, r.ms);
     showToast(`建议落在第 ${rc(r.pos)[0] + 1} 行 第 ${rc(r.pos)[1] + 1} 列`);
@@ -388,11 +377,7 @@ async function fastForwardToEnd(): Promise<void> {
   try {
     while (myGame === gameId && !finished && guard++ < maxPlies) {
       const mover = side;
-      const moverLevel = levelFor(mover);
-      const result = await chooseMove(
-        board, mover, moverLevel, nextSeed(), SPECTATOR_NOISE[moverLevel],
-        history.length, mode === 'ai', forbidden,
-      );
+      const result = await chooseMove(board, mover, forbidden);
       if (myGame !== gameId) return;
       if (board[result.pos] !== EMPTY
         || (forbidden && mover === BLACK && forbiddenKind(board, result.pos, mover))) {
@@ -415,6 +400,7 @@ async function fastForwardToEnd(): Promise<void> {
       await new Promise(r => setTimeout(r, 0)); // 让出主线程以刷新画面
     }
     if (myGame === gameId && finished) {
+      recordFinishedGame(history.length);
       const label = winner === 0 || winner === null ? '和棋：棋盘已满' : resultSummary(winner, history.length);
       setStatus(label, 'over');
       showToast(winner === 0 || winner === null ? '和棋' : `${stoneName(winner as Color)}获胜`);

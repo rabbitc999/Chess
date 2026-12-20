@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { doMove, fromFen, initialBoard, toFen, undoMove } from '../src/board';
-import { chooseMoveSync, LEVELS, trainedWeights } from '../src/ai';
+import { chooseMoveSync, trainedWeights, SEARCH_DEPTH } from '../src/ai';
 import { DEFAULT_WEIGHTS, evaluateRed, evaluateForSide, extractFeatures, PST } from '../src/evaluation';
 import { legalMoves } from '../src/moves';
 import { Engine, hashBoard, MATE } from '../src/search';
@@ -47,12 +47,8 @@ describe('搜索与 AI 难度', () => {
     expect(hashBoard(b, RED)).toBe(h0);
   });
 
-  it('三档难度配置递增（深度与思考时间）', () => {
-    expect(LEVELS.easy.depth).toBeLessThan(LEVELS.medium.depth);
-    expect(LEVELS.medium.depth).toBeLessThan(LEVELS.hard.depth);
-    expect(LEVELS.hard.noise).toBe(0);
-    expect(LEVELS.easy.noise).toBeGreaterThan(LEVELS.medium.noise);
-    expect(Object.keys(LEVELS)).toEqual(['easy', 'medium', 'hard']);
+  it('统一使用最强搜索（无难度分档）', () => {
+    expect(SEARCH_DEPTH).toBe(5);
   });
 
   it('搜索引擎返回合法走法', () => {
@@ -70,7 +66,7 @@ describe('搜索与 AI 难度', () => {
     const legal = legalMoves(b, RED);
     const capture = legal.find(m => m.from === rc(5, 0) && m.to === rc(5, 4));
     expect(capture).toBeDefined();
-    const mv = chooseMoveSync(b, RED, 'hard');
+    const mv = chooseMoveSync(b, RED);
     expect(mv.from).toBe(capture!.from);
     expect(mv.to).toBe(capture!.to);
   });
@@ -83,8 +79,7 @@ describe('搜索与 AI 难度', () => {
     expect(legalMoves(b, RED).some(m => m.from === res.move.from && m.to === res.move.to)).toBe(true);
   });
 
-  it('AI 对战节奏：门槛前避开将死着法，解禁后可正常将死', () => {
-    // 红方双车，存在多步一步将死的着法
+  it('无节奏限制时搜索可正常选择将死着法', () => {
     const b = fromFen('R3k4/3R5/9/9/9/9/9/9/9/3K5 w').board;
     const w = trainedWeights();
     const mates = legalMoves(b, RED).filter(m => {
@@ -95,26 +90,14 @@ describe('搜索与 AI 难度', () => {
     });
     expect(mates.length).toBeGreaterThan(0);
     const matesKey = new Set(mates.map(m => `${m.from}->${m.to}`));
-    // 节奏期内（ply < target）不得选择任何制胜着法
-    const paced = new Engine(w).search(b.slice(), RED, {
-      weights: w, maxDepth: 2, noise: 0,
-      pace: { ply: 10, minWinPly: 50, targetWinPly: 50 },
-    });
-    expect(matesKey.has(`${paced.move.from}->${paced.move.to}`)).toBe(false);
-    // 达到解禁点后恢复搜索：可以正常选择制胜着法
-    const free = new Engine(w).search(b.slice(), RED, {
-      weights: w, maxDepth: 2, noise: 0,
-      pace: { ply: 50, minWinPly: 50, targetWinPly: 50 },
-    });
-    expect(matesKey.has(`${free.move.from}->${free.move.to}`)).toBe(true);
+    const r = new Engine(w).search(b.slice(), RED, { weights: w, maxDepth: 2 });
+    expect(matesKey.has(`${r.move.from}->${r.move.to}`)).toBe(true);
   });
 
-  it('chooseMoveSync 在三档难度下均返回合法走法', () => {
+  it('chooseMoveSync 返回合法走法', () => {
     const b = initialBoard();
-    for (const level of ['easy', 'medium', 'hard'] as const) {
-      const mv = chooseMoveSync(b, RED, level);
-      expect(legalMoves(b, RED).some(m => m.from === mv.from && m.to === mv.to)).toBe(true);
-    }
+    const mv = chooseMoveSync(b, RED);
+    expect(legalMoves(b, RED).some(m => m.from === mv.from && m.to === mv.to)).toBe(true);
   });
 
   it('FEN 与后端通信格式一致', () => {

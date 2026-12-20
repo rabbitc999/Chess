@@ -15,8 +15,9 @@
     "test:all": "npm run typecheck && npm test && npm run test:rust",
     "train": "cargo run --release --manifest-path rust/Cargo.toml -- train --games 1500 --init zero --out models/rl-weights.json",
     "train:quick": "cargo run --release --manifest-path rust/Cargo.toml -- train --games 200 --init zero --out models/rl-weights.json",
+    "train:nnue": "cargo run --release --manifest-path rust/Cargo.toml -- train-nnue --games 150 --out models/rl-weights.json",
     "backend": "cargo run --release --manifest-path rust/Cargo.toml -- serve --port 18081",
-    "simulate": "cargo run --release --manifest-path rust/Cargo.toml -- simulate --games 150 --min-ply 50 --target-ply 50 --hard-stop 120",
+    "simulate": "cargo run --release --manifest-path rust/Cargo.toml -- simulate --games 150",
     "simulate:ts": "tsx scripts/simulate.ts 60"
   },
   "devDependencies": {

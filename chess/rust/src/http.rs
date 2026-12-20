@@ -1,51 +1,44 @@
 //! 零依赖的最小 HTTP/1.1 JSON 服务（仅用于本机 127.0.0.1 与前端通信）
 
 use crate::engine::{from_fen, to_fen};
-use crate::eval::{build_pst, weights_from_json, Weights};
+use crate::eval::{build_pst, nnue_from_json, weights_from_json};
+use crate::nnue::Network;
 use crate::rl::{train, TrainConfig};
-use crate::search::{make_rng, Engine, Pacing};
+use crate::search::{make_rng, Engine};
 use crate::types::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 
 pub struct Backend {
-    pub weights: Weights,
+    pub weights: crate::eval::Weights,
     pub pst: [[f64; 90]; 8],
     pub trained: bool,
+    pub nnue: Option<Network>,
 }
 
 impl Backend {
     pub fn load(weight_path: &str) -> Self {
-        let (weights, trained) = match std::fs::read_to_string(weight_path)
-            .ok().and_then(|s| weights_from_json(&s)) {
+        let text = std::fs::read_to_string(weight_path).unwrap_or_default();
+        let nnue = nnue_from_json(&text);
+        if nnue.is_some() { println!("[backend] 已加载 NNUE 评估网络"); }
+        let (weights, trained) = match weights_from_json(&text) {
             Some(w) => { println!("[backend] 已加载强化学习权重: {}", weight_path); (w, true) }
             None => { println!("[backend] 未找到训练权重，使用默认启发式权重"); (crate::eval::default_weights(), false) }
         };
-        Backend { weights, pst: build_pst(), trained }
+        Backend { weights, pst: build_pst(), trained, nnue }
     }
 
-    fn best_move(&self, fen: &str, level: &str, ply: Option<usize>,
-                 ai_only: bool, min_win_ply: usize, target_win_ply: usize) -> Result<String, String> {
+    fn best_move(&self, fen: &str) -> Result<String, String> {
         let (mut board, side) = from_fen(fen)?;
-        let (depth, noise, temperature) = match level {
-            "easy" => (1, 140, 0.0),
-            "medium" => (2, 25, 0.0),
-            _ => (3, 0, 0.0),
-        };
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos() as u64 ^ d.as_secs()).unwrap_or(42);
         let mut rng = make_rng(seed);
         let mut engine = Engine::new(&self.weights, &self.pst);
-        engine.set_time_limit(3000);
-        if ai_only {
-            engine.set_pacing(Some(Pacing {
-                ply: ply.unwrap_or(0),
-                min_win_ply,
-                target_win_ply,
-            }));
-        }
-        match engine.search(&mut board, side, depth, noise, temperature, &mut rng) {
+        if let Some(ref net) = self.nnue { engine.set_nnue(net); }
+        engine.set_time_limit(4000);
+        // 统一最强搜索：5 层迭代加深，无噪声、无随机采样、无节奏限制
+        match engine.search(&mut board, side, 5, 0, 0.0, &mut rng) {
             Some(r) => Ok(format!("{{\"from\":{},\"to\":{},\"score\":{},\"depth\":{},\"nodes\":{},\"backend\":\"rust\"}}",
                 r.mv.from, r.mv.to, r.score, r.depth, r.nodes)),
             None => Err("无合法走法（对局已结束）".into()),
@@ -81,21 +74,6 @@ fn json_u64(body: &str, key: &str) -> Option<u64> {
     text.parse().ok()
 }
 
-fn has_field(body: &str, key: &str) -> bool {
-    body.contains(&format!("\"{}\"", key))
-}
-
-fn json_bool(body: &str, key: &str) -> Option<bool> {
-    let needle = format!("\"{}\"", key);
-    let pos = body.find(&needle)?;
-    let rest = &body[pos + needle.len()..];
-    let colon = rest.find(':')?;
-    let rest = rest[colon + 1..].trim_start();
-    if rest.starts_with("true") { Some(true) }
-    else if rest.starts_with("false") { Some(false) }
-    else { None }
-}
-
 fn reply(stream: &mut TcpStream, status: &str, body: &str) {
     let headers = format!(
         "HTTP/1.1 {}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nConnection: close\r\n\r\n",
@@ -128,17 +106,13 @@ fn handle(stream: &mut TcpStream, backend: &Arc<Backend>) {
     if method == "OPTIONS" { reply(stream, "204 No Content", ""); return; }
     if method == "GET" && path.starts_with("/health") {
         reply(stream, "200 OK", &format!(
-            "{{\"ok\":true,\"backend\":\"rust\",\"trained\":{},\"version\":\"1.0.0\"}}", backend.trained));
+            "{{\"ok\":true,\"backend\":\"rust\",\"trained\":{},\"nnue\":{},\"version\":\"1.0.0\"}}",
+            backend.trained, backend.nnue.is_some()));
         return;
     }
     if method == "POST" && path.starts_with("/move") {
         let fen = json_string(&body, "fen").unwrap_or_else(|| to_fen(&crate::engine::initial_board(), RED));
-        let level = json_string(&body, "level").unwrap_or_else(|| "medium".into());
-        let ply = json_u64(&body, "ply").map(|v| v as usize);
-        let ai_only = json_bool(&body, "aiOnly").unwrap_or(false);
-        let min_win_ply = json_u64(&body, "minWinPly").unwrap_or(50) as usize;
-        let target_win_ply = json_u64(&body, "targetWinPly").unwrap_or(80) as usize;
-        match backend.best_move(&fen, &level, ply, ai_only, min_win_ply, target_win_ply) {
+        match backend.best_move(&fen) {
             Ok(json) => reply(stream, "200 OK", &json),
             Err(e) => reply(stream, "400 Bad Request", &format!("{{\"error\":\"{}\"}}", escape(&e))),
         }

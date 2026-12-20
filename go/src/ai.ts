@@ -1,9 +1,15 @@
 import weightsData from '../models/rl-weights.json';
+import { parseNnue, evaluateNnue, NnueNetwork } from './nnue.js';
 import { candidates, features, playMove } from './engine.js';
-import { BLACK, Board, Color, Level, PASS, opposite } from './types.js';
+import { BLACK, Board, Color, PASS, opposite } from './types.js';
 
 export const BACKEND_URL = 'http://127.0.0.1:18083';
-export const SPECTATOR_NOISE: Record<Level, number> = { easy: 4.0, medium: 1.5, hard: 0.35 };
+
+/** 统一最强选点：topK=1（取最优）、无噪声、5 层递归 negamax（alpha-beta 剪枝） */
+export const TOP_K = 1;
+export const SEARCH_DEPTH = 5;
+/** 每层候选点上限（按即时分排序取前 N），防止围棋分支爆炸 */
+export const SEARCH_BRANCH = 8;
 
 export interface MoveResult {
   pos: number;
@@ -20,20 +26,14 @@ try {
   if (Array.isArray(w) && w.length === DEFAULT_WEIGHTS.length) weights = w.slice();
 } catch { /* 使用内置权重 */ }
 
-export function currentWeights(): number[] { return weights.slice(); }
-export function levelLabel(level: Level): string {
-  return level === 'easy' ? '简单' : level === 'medium' ? '中等' : '困难';
+let cachedNnue: NnueNetwork | null | undefined;
+export function trainedNnue(): NnueNetwork | null {
+  if (cachedNnue !== undefined) return cachedNnue;
+  cachedNnue = parseNnue(JSON.stringify(weightsData));
+  return cachedNnue;
 }
 
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6D2B79F5) >>> 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+export function currentWeights(): number[] { return weights.slice(); }
 
 function dot(a: number[], b: number[]): number {
   let s = 0;
@@ -41,46 +41,63 @@ function dot(a: number[], b: number[]): number {
   return s;
 }
 
-interface Config { topK: number; noise: number; depth: number }
-const CONFIG: Record<Level, Config> = {
-  easy: { topK: 10, noise: 4.0, depth: 0 },
-  medium: { topK: 4, noise: 1.5, depth: 0 },
-  hard: { topK: 1, noise: 0.35, depth: 1 },
-};
-
-/** 评估某手；depth>0 时考虑对手的最优应手 */
-function evaluate(board: Board, side: Color, pos: number, cfg: Config, rng: () => number): number {
+/** 叶子静态评估：在 board 上落 pos 一手后，从 side 视角的即时分（线性 + NNUE），不展开 */
+function evalMove(board: Board, side: Color, pos: number): number {
   const res = playMove(board, pos, side);
   if (!res) return -1e9;
-  let score = dot(features(board, side, pos, res), weights) + (rng() - 0.5) * 2 * cfg.noise;
-  if (cfg.depth > 0) {
-    const opp = opposite(side);
-    let best = -1e9;
-    for (const q of candidates(res.board)) {
-      const reply = playMove(res.board, q, opp);
-      if (!reply) continue;
-      const v = dot(features(res.board, opp, q, reply), weights);
-      if (v > best) best = v;
-    }
-    if (best > -1e8) score -= best * 0.35;
-  }
+  let score = dot(features(board, side, pos, res), weights);
+  const net = trainedNnue();
+  if (net) score += evaluateNnue(res.board, side, net) * 0.15;
   return score;
 }
 
-export function chooseMoveSync(
-  board: Board, side: Color, level: Level = 'medium',
-  seed = (Date.now() ^ (board.length * 0x9E3779B1)) >>> 0,
-  noiseOverride?: number,
-): MoveResult {
+/** 递归 negamax：轮到 side 在 board 上走，返回 side 视角的最佳分。alpha-beta 剪枝。 */
+function negamax(board: Board, side: Color, depth: number, alpha: number, beta: number): number {
+  const moves = candidates(board);
+  if (!moves.length) return 0;
+  const net = trainedNnue();
+  // 每层按即时分排序，只保留前 SEARCH_BRANCH 个候选，控制分支因子
+  const scored: { s: number; pos: number }[] = [];
+  for (const pos of moves) {
+    const s = evalMove(board, side, pos);
+    if (s > -1e8) scored.push({ s, pos });
+  }
+  scored.sort((a, b) => b.s - a.s);
+  scored.length = Math.min(scored.length, SEARCH_BRANCH);
+  void net;
+
+  let best = -1e9;
+  let a = alpha;
+  for (const { s, pos } of scored) {
+    let value: number;
+    if (depth <= 1) {
+      value = s;
+    } else {
+      const res = playMove(board, pos, side);
+      if (!res) continue;
+      value = -negamax(res.board, opposite(side), depth - 1, -beta, -a);
+    }
+    if (value > best) best = value;
+    if (best > a) a = best;
+    if (a >= beta) break;
+  }
+  return best;
+}
+
+/** 评估某手（无噪声）：先落己方一手，再从对手视角递归 depth-1 层，取负得到 side 视角分 */
+function evaluate(board: Board, side: Color, pos: number): number {
+  const res = playMove(board, pos, side);
+  if (!res) return -1e9;
+  if (SEARCH_DEPTH <= 1) return evalMove(board, side, pos);
+  return -negamax(res.board, opposite(side), SEARCH_DEPTH - 1, -1e9, 1e9);
+}
+
+export function chooseMoveSync(board: Board, side: Color): MoveResult {
   const started = performance.now();
-  const cfg = { ...CONFIG[level] };
-  if (noiseOverride !== undefined) cfg.noise = noiseOverride;
-  const rng = mulberry32(seed);
-  const list = candidates(board);
   const scored: { pos: number; score: number }[] = [];
   let nodes = 0;
-  for (const pos of list) {
-    const score = evaluate(board, side, pos, cfg, rng);
+  for (const pos of candidates(board)) {
+    const score = evaluate(board, side, pos);
     nodes++;
     if (score > -1e8) scored.push({ pos, score });
   }
@@ -88,8 +105,7 @@ export function chooseMoveSync(
     return { pos: PASS, score: 0, nodes, ms: performance.now() - started, engine: 'ts' };
   }
   scored.sort((a, b) => b.score - a.score);
-  const pick = scored[Math.floor(rng() * Math.min(cfg.topK, scored.length))];
-  return { pos: pick.pos, score: pick.score, nodes, ms: performance.now() - started, engine: 'ts' };
+  return { pos: scored[0].pos, score: scored[0].score, nodes, ms: performance.now() - started, engine: 'ts' };
 }
 
 let backendReady: boolean | null = null;
@@ -103,17 +119,14 @@ export async function detectBackend(force = false): Promise<boolean> {
   return backendReady!;
 }
 
-export async function chooseMove(
-  board: Board, side: Color, level: Level = 'medium',
-  seed?: number, noiseOverride?: number,
-): Promise<MoveResult> {
-  const fallback = () => chooseMoveSync(board, side, level, seed, noiseOverride);
+export async function chooseMove(board: Board, side: Color): Promise<MoveResult> {
+  const fallback = () => chooseMoveSync(board, side);
   if (!(await detectBackend())) return fallback();
   try {
     const res = await fetch(`${BACKEND_URL}/move`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ board, side, level, seed, noise: noiseOverride }),
+      body: JSON.stringify({ board, side }),
       signal: AbortSignal.timeout(4000),
     });
     if (!res.ok) return fallback();

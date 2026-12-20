@@ -30,19 +30,44 @@ fn main() {
             println!("\n训练摘要: {} 局, {} 步, 胜率 {:.1}% -> {:.1}%",
                 report.games, report.plies, report.initial_win_rate * 100.0, report.final_win_rate * 100.0);
         }
+        "train-nnue" => {
+            let games: u32 = arg("--games", "300").parse().unwrap_or(300);
+            let cfg = xiangqi_backend::train_nnue::TrainConfig {
+                games,
+                max_plies: arg("--max-plies", "160").parse().unwrap_or(160),
+                seed: arg("--seed", "20261218").parse().unwrap_or(20261218),
+                out: arg("--out", "models/rl-weights.json"),
+                init_from: arg("--init-from", ""),
+            };
+            let report = xiangqi_backend::train_nnue::train(&cfg);
+            println!("\n[摘要] NNUE {} 局 | {} 样本 | MSE {:.4} -> {:.4} | 输出 {}",
+                report.games, report.samples, report.mse_before, report.mse_after, report.out);
+        }
+        "train-stream" => {
+            let games: u32 = arg("--games", "300").parse().unwrap_or(300);
+            let cfg = xiangqi_backend::train_nnue::TrainConfig {
+                games,
+                max_plies: arg("--max-plies", "160").parse().unwrap_or(160),
+                seed: arg("--seed", "20261218").parse().unwrap_or(20261218),
+                out: arg("--out", "models/rl-weights.json"),
+                init_from: arg("--init-from", ""),
+            };
+            let chunk: u32 = arg("--chunk", "200").parse().unwrap_or(200);
+            let epochs: usize = arg("--epochs", "3").parse().unwrap_or(3);
+            let ckpt: u32 = arg("--ckpt", "10000").parse().unwrap_or(10000);
+            let report = xiangqi_backend::train_nnue::train_stream(&cfg, chunk, epochs, ckpt);
+            println!("\n[摘要] 流式 NNUE {} 局 | {} 样本 | MSE {:.4} -> {:.4} | 输出 {}",
+                report.games, report.samples, report.mse_before, report.mse_after, report.out);
+        }
         "simulate" => {
             let games: usize = arg("--games", "100").parse().unwrap_or(100);
             let seed: u64 = arg("--seed", "20261218").parse().unwrap_or(20261218);
-            let min_ply: usize = arg("--min-ply", "50").parse().unwrap_or(50);
-            let target_ply: usize = arg("--target-ply", "80").parse().unwrap_or(80);
-            let hard_stop: usize = arg("--hard-stop", "0").parse().unwrap_or(0);
             let out = arg("--out", "models/rl-weights.json");
             let weights = xiangqi_backend::eval::weights_from_json(
                 &std::fs::read_to_string(&out).unwrap_or_default()
             ).unwrap_or_else(default_weights);
             let pst = build_pst();
-            let s = xiangqi_backend::search::simulate_ai_games_capped(
-                &weights, &pst, games, seed, min_ply, target_ply, hard_stop);
+            let s = xiangqi_backend::search::simulate_ai_games(&weights, &pst, games, seed);
             println!(
                 "[模拟] {} 局 | 平均 {:.1} 手 | 最短 {} | 最长 {} | 短局(<50) {} | 红 {} 黑 {} 和 {}",
                 s.games, s.avg_plies, s.min_plies, s.max_plies, s.short_games,

@@ -42,14 +42,14 @@ fn play_game(candidate: &Weights, baseline: &Weights, agent_color: i32, seed: u6
     (score_board(&board, &[]).winner, plies)
 }
 
-/// 适应度：对基线的胜负 + 对局长度 shaping（鼓励下满而不鼓励秒胜）
+/// 适应度：只看对基线的胜负，不加入对局长度 shaping（原汁原味：胜负即目标）
 fn fitness(candidate: &Weights, baseline: &Weights, games: usize, seed_base: u64) -> f64 {
     let mut total = 0.0;
     for g in 0..games {
         let agent = if g % 2 == 0 { BLACK } else { WHITE };
-        let (winner, plies) = play_game(candidate, baseline, agent, seed_base + g as u64 * 7919);
+        let (winner, _plies) = play_game(candidate, baseline, agent, seed_base + g as u64 * 7919);
         let outcome = if winner == 0 { 0.5 } else if winner == agent { 1.0 } else { 0.0 };
-        total += outcome + 0.15 * (plies.min(80) as f64 / 80.0);
+        total += outcome;
     }
     total / games as f64
 }

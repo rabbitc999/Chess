@@ -103,15 +103,6 @@
       </div>
     </div>
 
-    <div class="human-only">
-      <div class="label">AI 难度</div>
-      <div class="levels">
-        <div class="level" data-level="easy">简单</div>
-        <div class="level active" data-level="medium">中等</div>
-        <div class="level" data-level="hard">困难</div>
-      </div>
-    </div>
-
     <div class="ai-only hidden">
       <div class="label">落子速度</div>
       <div class="levels colors" id="speedRow">
@@ -121,6 +112,11 @@
     </div>
 
     <div class="status" id="status"><span class="dot"></span><span id="statusText">轮到你落子</span></div>
+
+    <div class="stats ai-only hidden">
+      <div>对局统计（AI 对战累计，不设步数上限）</div>
+      <div id="statsBody" style="float:none">尚无结束的对局</div>
+    </div>
 
     <div class="row">
       <button class="act primary" id="newGame">新开一局</button>

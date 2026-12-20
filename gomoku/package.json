@@ -16,6 +16,7 @@
     "train": "cargo run --release --manifest-path rust/Cargo.toml -- train --games 10000 --init default --out models/rl-weights.json",
     "train:scratch": "cargo run --release --manifest-path rust/Cargo.toml -- train --games 1200 --init zero --out models/rl-weights.json",
     "train:quick": "cargo run --release --manifest-path rust/Cargo.toml -- train --games 400 --init default --out models/rl-weights.json",
+    "train:nnue": "cargo run --release --manifest-path rust/Cargo.toml -- train-nnue --games 200 --out models/rl-weights.json",
     "serve": "npm run build && npm run backend"
   },
   "devDependencies": {

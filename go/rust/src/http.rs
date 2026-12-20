@@ -3,7 +3,8 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use crate::engine::play_move;
-use crate::eval::{choose_move, load_weights, Weights};
+use crate::eval::{choose_move, choose_move_nnue, load_weights, nnue_from_json, Weights};
+use crate::nnue::Network;
 use crate::types::*;
 
 fn field_str(body: &str, key: &str) -> Option<String> {
@@ -62,7 +63,7 @@ fn response(status: &str, body: &str) -> Vec<u8> {
     ).into_bytes()
 }
 
-fn handle_move(body: &str, weights: &Weights) -> String {
+fn handle_move(body: &str, weights: &Weights, nnue: Option<&Network>) -> String {
     let (board, side) = match board_from_request(body) {
         Some(x) => x,
         None => return "{\"error\":\"invalid board: need 361 cells or moves array\"}".into(),
@@ -74,7 +75,10 @@ fn handle_move(body: &str, weights: &Weights) -> String {
             .map(|d| d.as_millis() as u64).unwrap_or(0)
     });
     let noise = field_num(body, "noise");
-    let result = choose_move(&board, side, &level, seed, noise, weights);
+    let result = match nnue {
+        Some(net) => choose_move_nnue(&board, side, &level, seed, noise, weights, net),
+        None => choose_move(&board, side, &level, seed, noise, weights),
+    };
     let (row, col) = rc(result.pos.max(0) as usize);
     format!(
         "{{\"pos\":{},\"row\":{},\"col\":{},\"score\":{:.2},\"nodes\":{},\"ms\":{},\"level\":\"{}\",\"engine\":\"rust\"}}",
@@ -90,6 +94,8 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// 启动 HTTP 服务（阻塞）
 pub fn serve(port: u16, weights_path: &str) -> std::io::Result<()> {
     let weights = load_weights(weights_path);
+    let nnue = std::fs::read_to_string(weights_path).ok().and_then(|s| nnue_from_json(&s));
+    if nnue.is_some() { println!("[HTTP] 已加载 NNUE 评估网络"); }
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     println!("[HTTP] 围棋 AI 服务已启动: http://127.0.0.1:{}/health", port);
     println!("[HTTP] POST /move {{\"board\":[361 ints],\"side\":1|\"2\",\"level\":\"easy|medium|hard\"}}");
@@ -128,9 +134,9 @@ pub fn serve(port: u16, weights_path: &str) -> std::io::Result<()> {
         let out = if header.starts_with("OPTIONS") {
             response("200 OK", "{}")
         } else if header.contains("GET /HEALTH") {
-            response("200 OK", "{\"status\":\"ok\",\"engine\":\"rust\",\"game\":\"go\",\"board\":19}")
+            response("200 OK", &format!("{{\"status\":\"ok\",\"engine\":\"rust\",\"game\":\"go\",\"board\":19,\"nnue\":{}}}", nnue.is_some()))
         } else if header.contains("POST /MOVE") {
-            response("200 OK", &handle_move(&body, &weights))
+            response("200 OK", &handle_move(&body, &weights, nnue.as_ref()))
         } else {
             response("404 Not Found", "{\"error\":\"not found\"}")
         };
@@ -160,7 +166,7 @@ mod tests {
         let mut board = vec![0i64; CELLS];
         board[180] = 1;
         let body = format!("{{\"board\":[{}],\"side\":2,\"level\":\"medium\"}}", board.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(","));
-        let json = handle_move(&body, &Weights::default());
+        let json = handle_move(&body, &Weights::default(), None);
         assert!(json.contains("\"pos\":"));
         assert!(json.contains("\"engine\":\"rust\""));
     }

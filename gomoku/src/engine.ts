@@ -1,4 +1,5 @@
 import { isForbidden } from './forbidden.js';
+import { evaluateNnue, NnueNetwork } from './nnue.js';
 import { BLACK, Board, CELLS, Color, EMPTY, N, SearchResult, idx, inBoard, opposite, rc } from './types.js';
 
 const DIRS: [number, number][] = [[0, 1], [1, 0], [1, 1], [1, -1]];
@@ -225,26 +226,26 @@ export function localSearch(
   side: Color,
   weights: number[],
   depth: number,
-  noise: number,
-  seed = 1,
+  _noise?: number,
+  _seed?: number,
   tempo: TempoOptions = {},
+  nnue?: NnueNetwork | null,
 ): SearchResult {
+  // 原汁原味：统一最强搜索，无噪声、无随机采样、无步数/节奏限制。
+  // 保留 _noise/_seed 仅兼容旧调用方，不再影响结果；tempo 中仅禁手规则生效。
   const start = performance.now();
+  const evalBoard = (b: Board, s: Color): number =>
+    evaluate(b, s, weights) + (nnue ? evaluateNnue(b, s, nnue) * 0.6 : 0);
   const work = board.slice();
   const MATE = 1e8;
   let nodes = 0;
-  const aiOnly = tempo.aiOnly ?? false;
-  const currentPly = tempo.ply ?? 0;
-  const minWinPly = tempo.minWinPly ?? 50;
-  const targetWinPly = tempo.targetWinPly ?? 80;
-  const paced = aiOnly && currentPly < targetWinPly;
   const useForbidden = tempo.forbidden ?? false;
   const legal = (b: Board, p: number, c: Color): boolean =>
     !(useForbidden && c === BLACK && isForbidden(b, p, c));
 
   const negamax = (player: Color, d: number, alpha0: number, beta: number, ply: number): number => {
     nodes++;
-    if (d <= 0) return evaluate(work, player, weights);
+    if (d <= 0) return evalBoard(work, player);
     let alpha = alpha0;
     const moves = candidates(work, player, 10).filter(p => legal(work, p, player));
     if (!moves.length) return 0;
@@ -262,39 +263,28 @@ export function localSearch(
   };
 
   const near = nearbyCells(work);
-  // 节奏控制：AI 对战在 targetWinPly 前不主动成五，但仍封堵对方
+  // 立即成五 / 立即堵五：始终按胜负优先级处理，无节奏门槛
   const win = near.find(p => isWinningMove(work, p, side) && legal(work, p, side));
-  if (win !== undefined && !paced) return { pos: win, score: MATE, nodes: 0, depth: 0, ms: 0, engine: 'ts' };
-  const block = near.find(p => isWinningMove(work, p, opposite(side))
-    && !(paced && isWinningMove(work, p, side)) && legal(work, p, opposite(side)));
+  if (win !== undefined) return { pos: win, score: MATE, nodes: 0, depth: 0, ms: 0, engine: 'ts' };
+  const block = near.find(p => isWinningMove(work, p, opposite(side)) && legal(work, p, opposite(side)));
   if (block !== undefined) return { pos: block, score: -MATE, nodes: 0, depth: 0, ms: 0, engine: 'ts' };
 
   let moves = candidates(work, side, 10).filter(p => legal(work, p, side));
-  if (aiOnly && currentPly < minWinPly) {
-    moves = moves.filter(p => !isWinningMove(work, p, side));
-  }
   if (!moves.length) {
-    moves = near.filter(p => !isWinningMove(work, p, side) && legal(work, p, side)).slice(0, 10);
+    moves = near.filter(p => legal(work, p, side)).slice(0, 10);
   }
   const pairs = moves.map(p => {
-    if (isWinningMove(work, p, side)) return [p, paced ? -MATE : MATE] as [number, number];
+    if (isWinningMove(work, p, side)) return [p, MATE] as [number, number];
     work[p] = side;
     const s = -negamax(opposite(side), depth - 1, -Infinity, Infinity, 1);
     work[p] = EMPTY;
     return [p, s] as [number, number];
   });
   pairs.sort((a, b) => b[1] - a[1]);
+  // 取评估最优着；若非法则退而取第一个合法着
   let best = pairs[0]?.[0] ?? idx(7, 7);
-  let x = seed >>> 0;
-  const random = () => { x = (x * 1664525 + 1013904223) >>> 0; return x / 0x100000000; };
-  if (noise > 0 && random() < noise && pairs.length > 1) {
-    const top = Math.min(4, pairs.length);
-    best = pairs[Math.floor(random() * top)][0];
-  }
-  // 噪声抽样后的硬保护：未到解禁点绝不落子成五
-  if ((paced && isWinningMove(work, best, side)) || !legal(work, best, side)) {
-    const alternative = pairs.find(([p]) => !isWinningMove(work, p, side) && legal(work, p, side))?.[0]
-      ?? near.find(p => !isWinningMove(work, p, side) && legal(work, p, side));
+  if (!legal(work, best, side)) {
+    const alternative = pairs.find(([p]) => legal(work, p, side))?.[0];
     if (alternative !== undefined) best = alternative;
   }
   return {

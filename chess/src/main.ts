@@ -1,8 +1,6 @@
-import { chooseMove, LEVELS, Level, probeBackend, TEMPO } from './ai.js';
+import { chooseMove, probeBackend } from './ai.js';
 import { doMove, initialBoard } from './board.js';
-import { evaluateForSide } from './evaluation.js';
 import { gameStatus, legalMoves, moveToChinese } from './moves.js';
-import { trainedWeights } from './ai.js';
 import { sideAfterMoves, undoCount, winnerLabel } from './session.js';
 import { BLACK, Board, Color, EMPTY, Move, RED, colorOf, rc } from './types.js';
 
@@ -12,9 +10,9 @@ const statusBox = document.getElementById('status')!;
 const statusText = document.getElementById('statusText')!;
 const undoBtn = document.getElementById('undo') as HTMLButtonElement;
 const newBtn = document.getElementById('newGame') as HTMLButtonElement;
-const diffEl = document.getElementById('difficulty')!;
 const hintBtn = document.getElementById('hint') as HTMLButtonElement;
 const showResultBtn = document.getElementById('showResult') as HTMLButtonElement;
+const statsBody = document.getElementById('statsBody')!;
 const toast = document.getElementById('toast')!;
 
 const CELL = 56, OX = 56, OY = 58;
@@ -31,7 +29,6 @@ let selected: number | null = null;
 let legal: Move[] = [];
 let mode: Mode = 'human';
 let playerColor: Color = RED;
-let level: Level = 'medium';       // 人机模式 AI 难度（AI 对战时忽略，改用随机难度）
 let rustOnline = false;
 let busy = false;
 let finished = false;
@@ -42,6 +39,24 @@ let autoPlaying = false;
 let autoTimer: number | undefined;
 let fastForwarding = false; // 显示结果时的快速推演进行中
 let history: { board: Board; move: Move; notation: string; mover: Color }[] = [];
+
+// AI 对战步数统计：不设上限，仅累计并展示
+let finishedGames = 0;
+let totalPlies = 0;
+let minPlies = Infinity;
+let maxPlies = 0;
+function renderStats(): void {
+  if (finishedGames === 0) { statsBody.textContent = '尚无结束的对局'; return; }
+  statsBody.innerHTML = `已结束 <b>${finishedGames}</b> 局 · 平均 <b>${(totalPlies / finishedGames).toFixed(1)}</b> 手`
+    + ` · 最短 <b>${minPlies}</b> · 最长 <b>${maxPlies}</b>`;
+}
+function recordFinishedGame(plies: number): void {
+  finishedGames++;
+  totalPlies += plies;
+  minPlies = Math.min(minPlies, plies);
+  maxPlies = Math.max(maxPlies, plies);
+  renderStats();
+}
 
 const px = (col: number) => OX + col * CELL;
 const py = (row: number) => OY + row * CELL;
@@ -148,15 +163,6 @@ function draw(): void {
 
 function renderMoves(): void { /* 棋谱面板已移除 */ }
 
-function levelFor(_c: Color): Level {
-  // AI 对战：每步随机选一档，且界面不显示难度；人机对战用玩家所选难度
-  if (mode === 'ai') {
-    const all: Level[] = ['easy', 'medium', 'hard'];
-    return all[Math.floor(Math.random() * all.length)];
-  }
-  return level;
-}
-
 function backendTag(): string {
   return rustOnline ? 'Rust 后端' : '浏览器 TS 引擎';
 }
@@ -164,6 +170,7 @@ function backendTag(): string {
 function updateModeUI(): void {
   document.querySelectorAll<HTMLElement>('.human-only').forEach(el => el.classList.toggle('hidden', mode === 'ai'));
   document.querySelectorAll<HTMLElement>('.ai-only').forEach(el => el.classList.toggle('hidden', mode !== 'ai'));
+  if (mode === 'ai') renderStats();
 }
 
 function stopAuto(): void {
@@ -214,21 +221,13 @@ function applyMove(move: Move, mover: Color): void {
 
 function checkEnd(): boolean {
   const st = gameStatus(board, side);
-  // AI 对战：达到裁决上限仍未分胜负时，按局面评估判定胜负（保证对局不会过长）
-  if (!st.over && mode === 'ai' && history.length >= TEMPO.hardStopPly) {
-    const adv = evaluateForSide(board, trainedWeights(), RED);
-    const verdict = adv > 30 ? RED : adv < -30 ? BLACK : null;
-    finished = true;
-    gameWinner = verdict;
-    stopAuto();
-    setStatus(winnerLabel(verdict, null, verdict === null ? 'draw' : 'limit'), 'over');
-    showToast(verdict === null ? '和棋（到达步数上限）' : '本局结束，可新开一局');
-    return true;
-  }
   if (!st.over) return false;
   finished = true;
   gameWinner = st.winner;
-  if (mode === 'ai') stopAuto();
+  if (mode === 'ai') {
+    stopAuto();
+    recordFinishedGame(history.length);
+  }
   const player = mode === 'ai' ? null : playerColor;
   setStatus(winnerLabel(st.winner, player, st.reason), 'over');
   showToast(st.winner === null ? '和棋' : '本局结束，可新开一局');
@@ -240,13 +239,11 @@ async function aiTurn(): Promise<void> {
   const myGame = gameId;
   const mover = side;
   busy = true;
-  const useLevel = levelFor(mover);
   setStatus(mode === 'ai' ? `${colorName(mover)} AI 思考中…` : 'AI 思考中…', 'wait');
   await new Promise(r => setTimeout(r, mode === 'ai' ? 60 : 180));
   try {
     if (myGame !== gameId) return;
-    const result = await chooseMove(board, mover, useLevel, rustOnline,
-      mode === 'ai', history.length);
+    const result = await chooseMove(board, mover, rustOnline);
     if (result.backend === 'typescript' && rustOnline) rustOnline = false;
     if (myGame !== gameId) return;
     applyMove(result.move, mover);
@@ -309,14 +306,6 @@ document.querySelectorAll<HTMLElement>('.level[data-color]').forEach(el => {
   });
 });
 
-document.querySelectorAll<HTMLElement>('.level[data-level]').forEach(el => {
-  el.addEventListener('click', () => {
-    level = el.dataset.level as Level;
-    document.querySelectorAll('.level[data-level]').forEach(x => x.classList.toggle('active', x === el));
-    showToast(`难度已切换为「${LEVELS[level].label}」`);
-  });
-});
-
 newBtn.addEventListener('click', () => resetGame(mode === 'ai' ? 'AI 对战重新开始' : '新开一局'));
 
 undoBtn.addEventListener('click', () => {
@@ -350,7 +339,7 @@ hintBtn.addEventListener('click', async () => {
   busy = true;
   setStatus('正在计算提示…', 'wait');
   try {
-    const r = await chooseMove(board, side, level, rustOnline);
+    const r = await chooseMove(board, side, rustOnline);
     hintMove = r.move;
     draw();
     setStatus(`轮到你落子（${colorName(side)}）`);
@@ -389,8 +378,7 @@ async function fastForwardToEnd(): Promise<void> {
   try {
     while (myGame === gameId && !finished) {
       const mover = side;
-      const useLevel = levelFor(mover);
-      const result = await chooseMove(board, mover, useLevel, rustOnline, true, history.length);
+      const result = await chooseMove(board, mover, rustOnline);
       if (myGame !== gameId) return;
       if (result.backend === 'typescript' && rustOnline) rustOnline = false;
       applyMove(result.move, mover);

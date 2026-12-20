@@ -6,6 +6,7 @@
 
 use std::sync::OnceLock;
 use crate::engine::board_winner;
+use crate::nnue::{self, Network, FEATURES};
 use crate::types::*;
 
 pub const FEAT: usize = 8;
@@ -234,6 +235,38 @@ pub fn move_gain(board: &Board, pos: usize, color: u8, w: &Weights) -> f64 {
     let after = evaluate(&tmp, color, w);
     after - before
 }
+
+// ---- NNUE ----
+
+/// 棋盘 -> (黑方视角特征, 白方视角特征)。特征 = 视角色(0=己,1=对方)×225 + 镜像点。
+/// 白方视角把 (r,c) 镜像到 ((14-r),c)。
+pub fn nnue_active_features(board: &Board) -> (Vec<usize>, Vec<usize>) {
+    let mut black: Vec<usize> = Vec::with_capacity(CELLS);
+    let mut white: Vec<usize> = Vec::with_capacity(CELLS);
+    for p in 0..CELLS {
+        let v = board[p];
+        if v == EMPTY { continue; }
+        let (r, c) = rc(p);
+        let p_black = r * N + c;
+        let p_white = (N - 1 - r) * N + c;
+        let own_black = if v == BLACK { 0 } else { 1 };
+        let own_white = if v == WHITE { 0 } else { 1 };
+        black.push(own_black * 225 + p_black);
+        white.push(own_white * 225 + p_white);
+    }
+    debug_assert!(black.iter().chain(white.iter()).all(|&f| f < FEATURES));
+    (black, white)
+}
+
+/// NNUE 评估：返回 side 视角分数（与线性评估同量级，约 ±12000）
+pub fn evaluate_nnue(board: &Board, side: u8, net: &Network) -> f64 {
+    let (black, white) = nnue_active_features(board);
+    let v = net.evaluate_active(&black, &white); // 黑方视角 [-12,12]
+    let scaled = (v * 1000.0) as f64;
+    if side == BLACK { scaled } else { -scaled }
+}
+
+pub fn nnue_from_json(text: &str) -> Option<Network> { nnue::load_nnue(text) }
 
 /// 从 JSON 文件加载权重；失败时回退默认权重
 pub fn load_weights(path: &str) -> Weights {

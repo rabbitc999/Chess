@@ -3,10 +3,13 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use crate::engine::{do_move, empty_board, game_over};
-use crate::eval::{load_weights, Weights};
+use crate::eval::{load_weights, nnue_from_json, Weights};
+use crate::nnue::Network;
+use crate::search::search_with_nnue;
 use crate::search::{search, SearchConfig};
 use crate::types::*;
 
+#[allow(dead_code)] // 仅测试用于解析可选字段
 fn field_str(body: &str, key: &str) -> Option<String> {
     let needle = format!("\"{}\"", key);
     let i = body.find(&needle)? + needle.len();
@@ -79,11 +82,7 @@ fn board_from_request(body: &str) -> Option<(Board, u8)> {
     Some((cells.into_iter().map(|v| v as u8).collect(), side))
 }
 
-fn json_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
-fn handle_move(body: &str, weights: &Weights) -> String {
+fn handle_move(body: &str, weights: &Weights, nnue: Option<&Network>) -> String {
     let (board, side) = match board_from_request(body) {
         Some(x) => x,
         None => return "{\"error\":\"invalid board: need 225 cells or moves array\"}".into(),
@@ -91,23 +90,17 @@ fn handle_move(body: &str, weights: &Weights) -> String {
     if game_over(&board, None).is_some() {
         return "{\"error\":\"game is already over\"}".into();
     }
-    let level = field_str(body, "level").unwrap_or_else(|| "medium".into());
-    let level = if ["easy", "medium", "hard"].contains(&level.as_str()) { level } else { "medium".into() };
-    let mut cfg = SearchConfig::for_level(&level);
-    // 节奏参数来自模型文件；AI 对战模式由前端传 aiOnly/ply 启用
-    cfg.min_win_ply = weights.tempo.min_win_ply;
-    cfg.target_win_ply = weights.tempo.target_win_ply;
-    // 前端可覆盖随机种子与噪声：AI 对战模式每步传动态种子，让对局每盘都不同
-    if let Some(s) = field_num(body, "seed") { cfg.seed = (s as u64) & 0xFFFF_FFFF; }
-    if let Some(n) = field_num(body, "noise") { cfg.noise = n.clamp(0.0, 1.0); }
-    if let Some(p) = field_num(body, "ply") { cfg.ply = p.max(0.0) as usize; }
-    if let Some(a) = field_bool(body, "aiOnly") { cfg.ai_only = a; }
+    // 统一最强搜索：无难度分档、无噪声、无随机采样、无节奏限制；仅禁手规则生效
+    let mut cfg = SearchConfig::strongest();
     if let Some(f) = field_bool(body, "forbidden") { cfg.forbidden = f; }
-    let result = search(&board, side, weights, &cfg);
+    let result = match nnue {
+        Some(net) => search_with_nnue(&board, side, weights, &cfg, net),
+        None => search(&board, side, weights, &cfg),
+    };
     let (r, c) = rc(result.pos);
     format!(
-        "{{\"pos\":{},\"row\":{},\"col\":{},\"score\":{:.1},\"nodes\":{},\"depth\":{},\"ms\":{},\"level\":\"{}\",\"engine\":\"rust\"}}",
-        result.pos, r, c, result.score, result.nodes, result.depth, result.ms, json_escape(&level)
+        "{{\"pos\":{},\"row\":{},\"col\":{},\"score\":{:.1},\"nodes\":{},\"depth\":{},\"ms\":{},\"engine\":\"rust\"}}",
+        result.pos, r, c, result.score, result.nodes, result.depth, result.ms
     )
 }
 
@@ -122,6 +115,8 @@ fn response(status: &str, body: &str) -> Vec<u8> {
 /// 启动 HTTP 服务（阻塞）；建议通过 run_in_background 启动
 pub fn serve(port: u16, weights_path: &str) -> std::io::Result<()> {
     let weights = load_weights(weights_path);
+    let nnue = std::fs::read_to_string(weights_path).ok().and_then(|s| nnue_from_json(&s));
+    if nnue.is_some() { println!("[HTTP] 已加载 NNUE 评估网络"); }
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     println!("[HTTP] 五子棋 AI 服务已启动: http://127.0.0.1:{}/health", port);
     println!("[HTTP] POST /move  {{\"board\":[225 ints],\"side\":1|\"2\",\"level\":\"easy|medium|hard\"}}");
@@ -162,7 +157,7 @@ pub fn serve(port: u16, weights_path: &str) -> std::io::Result<()> {
         } else if header.contains("GET /HEALTH") {
             response("200 OK", "{\"status\":\"ok\",\"engine\":\"rust\",\"board\":15}")
         } else if header.contains("POST /MOVE") {
-            response("200 OK", &handle_move(&body, &weights))
+            response("200 OK", &handle_move(&body, &weights, nnue.as_ref()))
         } else {
             response("404 Not Found", "{\"error\":\"not found\"}")
         };
@@ -192,13 +187,13 @@ mod tests {
     #[test]
     fn move_endpoint_returns_legal_position() {
         let body = "{\"moves\":[],\"level\":\"medium\"}";
-        let s = handle_move(body, &Weights::default_weights());
+        let s = handle_move(body, &Weights::default_weights(), None);
         assert!(s.contains("\"pos\":112"), "开局应落天元: {}", s);
     }
 
     #[test]
     fn rejects_bad_board() {
-        let s = handle_move("{\"board\":[1,2,3]}", &Weights::default_weights());
+        let s = handle_move("{\"board\":[1,2,3]}", &Weights::default_weights(), None);
         assert!(s.contains("error"));
     }
 
@@ -208,7 +203,7 @@ mod tests {
         let body = "{\"moves\":[],\"level\":\"hard\",\"seed\":123456,\"noise\":0.35}";
         assert_eq!(field_num(body, "seed"), Some(123456.0));
         assert_eq!(field_num(body, "noise"), Some(0.35));
-        let s = handle_move(body, &Weights::default_weights());
+        let s = handle_move(body, &Weights::default_weights(), None);
         assert!(s.contains("\"pos\":112"), "覆盖种子不改变开局天元落点: {}", s);
     }
 }

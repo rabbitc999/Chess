@@ -1,9 +1,10 @@
-//! Alpha-beta 搜索：迭代加深 + 置换表 + 候选点排序 + 难度噪声
+//! Alpha-beta 搜索：迭代加深 + 置换表 + 候选点排序（统一最强配置，无噪声、无节奏限制）
 
 use std::collections::HashMap;
 use std::time::Instant;
 use crate::engine::{do_move, game_over};
 use crate::eval::{evaluate, Weights};
+use crate::nnue::Network;
 use crate::forbidden::is_forbidden;
 use crate::moves::{candidates, is_winning_move, nearby_cells};
 use crate::types::*;
@@ -30,20 +31,17 @@ pub struct SearchConfig {
 }
 
 impl SearchConfig {
-    fn base(depth: u8, candidates: usize, noise: f64, time_ms: u64, seed: u64) -> Self {
+    /// 统一最强配置：3 层迭代加深 + 12 候选，无噪声、无随机采样、无节奏限制。
+    /// 保留全部字段以兼容调用方，但节奏字段不再生效。
+    pub fn strongest() -> Self {
         SearchConfig {
-            depth, candidates, noise, time_ms, seed,
+            depth: 3, candidates: 12, noise: 0.0, time_ms: 2000, seed: 1,
             ply: 0, ai_only: false, min_win_ply: 50, target_win_ply: 80, forbidden: false,
         }
     }
 
-    pub fn for_level(level: &str) -> Self {
-        match level {
-            "easy" => Self::base(1, 8, 0.55, 500, 1),
-            "medium" => Self::base(2, 10, 0.18, 1000, 2),
-            _ => Self::base(3, 12, 0.0, 2000, 3),
-        }
-    }
+    /// 兼容旧调用：忽略 level，始终返回统一最强配置。
+    pub fn for_level(_level: &str) -> Self { Self::strongest() }
 }
 
 #[derive(Clone, Debug)]
@@ -92,6 +90,7 @@ struct Searcher<'a> {
     side: u8,
     weights: &'a Weights,
     cfg: &'a SearchConfig,
+    nnue: Option<&'a Network>,
     zobrist: Zobrist,
     tt: HashMap<u64, TTEntry>,
     nodes: u64,
@@ -104,14 +103,22 @@ impl<'a> Searcher<'a> {
         self.cfg.time_ms > 0 && self.start.elapsed().as_millis() as u64 >= self.cfg.time_ms
     }
 
+    fn eval(&self, side: u8) -> f64 {
+        evaluate(self.board, side, self.weights)
+            + match self.nnue {
+                Some(net) => crate::eval::evaluate_nnue(self.board, side, net) as f64 * 0.6,
+                None => 0.0,
+            }
+    }
+
     fn negamax(&mut self, side: u8, depth: i32, mut alpha: f64, beta: f64, ply: i32) -> f64 {
         self.nodes += 1;
         if (self.nodes & 255) == 0 && self.time_up() {
             self.stopped = true;
-            return evaluate(self.board, side, self.weights);
+            return self.eval(side);
         }
         if depth <= 0 {
-            return evaluate(self.board, side, self.weights);
+            return self.eval(side);
         }
 
         let key = self.zobrist.hash(self.board, side);
@@ -173,10 +180,6 @@ impl<'a> Searcher<'a> {
             .into_iter()
             .filter(|m| !is_forbidden(self.board, m.pos, self.side, self.cfg.forbidden))
             .collect();
-        // AI 对战节奏控制：50 手前绝不主动成五，保证对局下限
-        if self.cfg.ai_only && self.cfg.ply < self.cfg.min_win_ply {
-            moves.retain(|m| !is_winning_move(self.board, m.pos, self.side));
-        }
         if moves.is_empty() {
             moves = nearby_cells(self.board)
                 .into_iter()
@@ -196,8 +199,7 @@ impl<'a> Searcher<'a> {
         for mv in &moves {
             if self.time_up() { self.stopped = true; break; }
             if is_winning_move(self.board, mv.pos, self.side) {
-                let win_allowed = !self.cfg.ai_only || self.cfg.ply >= self.cfg.target_win_ply;
-                scored.push((mv.pos, if win_allowed { MATE } else { -MATE }));
+                scored.push((mv.pos, MATE));
                 continue;
             }
             self.board[mv.pos] = self.side;
@@ -211,25 +213,32 @@ impl<'a> Searcher<'a> {
     }
 }
 
+/// 默认搜索（无 NNUE），保持原有调用签名
 pub fn search(board: &Board, side: u8, weights: &Weights, cfg: &SearchConfig) -> SearchResult {
+    search_impl(board, side, weights, cfg, None)
+}
+
+/// 带 NNUE 评估的搜索
+pub fn search_with_nnue(board: &Board, side: u8, weights: &Weights, cfg: &SearchConfig,
+                        net: &Network) -> SearchResult {
+    search_impl(board, side, weights, cfg, Some(net))
+}
+
+fn search_impl(board: &Board, side: u8, weights: &Weights, cfg: &SearchConfig,
+               nnue: Option<&Network>) -> SearchResult {
     let start = Instant::now();
     let mut work = board.clone();
 
-    // 立即胜 / 立即堵：无需搜索。AI 对战在节奏门槛前跳过立即胜，但仍必须堵对方。
+    // 立即胜 / 立即堵：无需搜索，始终按胜负优先级处理，无节奏门槛。
     let nearby = nearby_cells(&work);
-    let win_allowed = !cfg.ai_only || cfg.ply >= cfg.target_win_ply;
-    if win_allowed {
-        if let Some(&p) = nearby.iter().find(|&&p| {
-            is_winning_move(&work, p, side)
-                && !is_forbidden(&work, p, side, cfg.forbidden)
-        }) {
-            return SearchResult { pos: p, score: MATE, nodes: 0, depth: 0, ms: start.elapsed().as_millis() as u64 };
-        }
+    if let Some(&p) = nearby.iter().find(|&&p| {
+        is_winning_move(&work, p, side)
+            && !is_forbidden(&work, p, side, cfg.forbidden)
+    }) {
+        return SearchResult { pos: p, score: MATE, nodes: 0, depth: 0, ms: start.elapsed().as_millis() as u64 };
     }
-    let paced = cfg.ai_only && cfg.ply < cfg.target_win_ply;
     if let Some(&p) = nearby.iter().find(|&&p| {
         is_winning_move(&work, p, opposite(side))
-            && !(paced && is_winning_move(&work, p, side))
             && !is_forbidden(&work, p, opposite(side), cfg.forbidden)
     }) {
         return SearchResult { pos: p, score: -MATE, nodes: 0, depth: 0, ms: start.elapsed().as_millis() as u64 };
@@ -245,6 +254,7 @@ pub fn search(board: &Board, side: u8, weights: &Weights, cfg: &SearchConfig) ->
         side,
         weights,
         cfg,
+        nnue,
         zobrist: Zobrist::new(),
         tt: HashMap::new(),
         nodes: 0,
@@ -272,19 +282,12 @@ pub fn search(board: &Board, side: u8, weights: &Weights, cfg: &SearchConfig) ->
     let nodes = s.nodes;
     drop(s);
 
-    // 难度噪声：按概率在较次的候选里随机选，制造可被击败的弱点
-    let mut rng = Rng::new(cfg.seed.wrapping_mul(6364136223846793005).wrapping_add(nodes));
-    if cfg.noise > 0.0 && !pool.is_empty() && rng.unit() < cfg.noise {
-        best_pos = pool[rng.below(pool.len())];
-    }
-
-    // AI 对战节奏硬保护：噪声抽样后仍禁止提前成五，保证最小手数与平均手数目标。
-    if (cfg.ai_only && cfg.ply < cfg.target_win_ply && is_winning_move(&work, best_pos, side))
-        || is_forbidden(&work, best_pos, side, cfg.forbidden) {
+    // 禁手保护：若最优着被禁，退而取第一个合法着（原汁原味：无噪声、无节奏限制）
+    if is_forbidden(&work, best_pos, side, cfg.forbidden) {
         let alternative = pool.iter().copied()
-            .find(|&p| !is_winning_move(&work, p, side) && !is_forbidden(&work, p, side, cfg.forbidden))
+            .find(|&p| !is_forbidden(&work, p, side, cfg.forbidden))
             .or_else(|| nearby_cells(&work).into_iter()
-                .find(|&p| !is_winning_move(&work, p, side) && !is_forbidden(&work, p, side, cfg.forbidden)));
+                .find(|&p| !is_forbidden(&work, p, side, cfg.forbidden)));
         if let Some(p) = alternative {
             best_pos = p;
             best_score = -MATE;
@@ -313,39 +316,35 @@ pub struct SimulateStats {
     pub draws: usize,
 }
 
-/// 按前端 AI 对战配置模拟多局，统计对局长度分布。
-/// 每步随机选择简单/中等/困难，并分别使用 0.55/0.35/0.22 的观赏噪声。
-pub fn simulate_ai_games(weights: &Weights, games: usize, seed: u64) -> SimulateStats {
-    simulate_ai_games_with_noise_scale(weights, games, seed, 1.0)
+/// 按统一最强搜索模拟多局，统计对局长度分布（不设步数上限、不人为控制平均或最长手数）。
+/// 双方每步都用 3 层无噪声搜索，对局自然进行到分出胜负或棋盘填满。
+pub fn simulate_ai_games(weights: &Weights, games: usize, _seed: u64) -> SimulateStats {
+    simulate_ai_games_capped(weights, games)
 }
 
-/// 与 simulate_ai_games 相同，但可整体缩放观战噪声，用于评估扰动强度对对局长度的影响。
+/// 兼容旧调用：噪声缩放参数忽略，统一最强搜索。
 pub fn simulate_ai_games_with_noise_scale(
     weights: &Weights,
     games: usize,
     seed: u64,
-    noise_scale: f64,
+    _noise_scale: f64,
 ) -> SimulateStats {
-    simulate_ai_games_with_tempo(weights, games, seed, noise_scale, 50, 80)
+    simulate_ai_games(weights, games, seed)
 }
 
-/// 可指定节奏门槛的模拟入口，用于标定平均手数。
+/// 兼容旧调用：节奏门槛参数忽略，统一最强搜索。
 pub fn simulate_ai_games_with_tempo(
     weights: &Weights,
     games: usize,
     seed: u64,
-    noise_scale: f64,
-    min_win_ply: usize,
-    target_win_ply: usize,
+    _noise_scale: f64,
+    _min_win_ply: usize,
+    _target_win_ply: usize,
 ) -> SimulateStats {
-    let mut rng = Rng::new(seed);
-    let levels = ["easy", "medium", "hard"];
-    let base_noise = [0.55f64, 0.35, 0.22];
-    let spectator_noise = [
-        (base_noise[0] * noise_scale).clamp(0.0, 1.0),
-        (base_noise[1] * noise_scale).clamp(0.0, 1.0),
-        (base_noise[2] * noise_scale).clamp(0.0, 1.0),
-    ];
+    simulate_ai_games(weights, games, seed)
+}
+
+fn simulate_ai_games_capped(weights: &Weights, games: usize) -> SimulateStats {
     let mut min_plies = usize::MAX;
     let mut max_plies = 0usize;
     let mut total = 0usize;
@@ -369,14 +368,7 @@ pub fn simulate_ai_games_with_tempo(
                 }
                 break;
             }
-            let li = rng.below(levels.len());
-            let mut cfg = SearchConfig::for_level(levels[li]);
-            cfg.seed = (rng.next() & 0xFFFF_FFFF) as u64;
-            cfg.noise = spectator_noise[li];
-            cfg.ply = plies;
-            cfg.ai_only = true;
-            cfg.min_win_ply = min_win_ply;
-            cfg.target_win_ply = target_win_ply;
+            let cfg = SearchConfig::strongest();
             let result = search(&board, side, weights, &cfg);
             let pos = if result.pos < CELLS && board[result.pos] == EMPTY {
                 result.pos
@@ -442,36 +434,36 @@ mod tests {
     }
 
     #[test]
-    fn ai_mode_delays_win_until_target_ply() {
+    fn no_pacing_takes_immediate_win() {
+        // 无节奏限制：四连局面应直接成五，不因手数门槛拖延（原汁原味）
         let mut b = empty_board();
         for c in 5..9 { b[idx(7, c)] = BLACK; }
         b[idx(2, 2)] = WHITE;
         b[idx(2, 3)] = WHITE;
-        let mut early = SearchConfig::for_level("hard");
-        early.ai_only = true;
-        early.ply = 10;
-        let r = search(&b, BLACK, &Weights::default_weights(), &early);
-        assert!(r.pos != idx(7, 4) && r.pos != idx(7, 9));
-
-        let mut late = early;
-        late.ply = 80;
-        let r = search(&b, BLACK, &Weights::default_weights(), &late);
-        assert!(r.pos == idx(7, 4) || r.pos == idx(7, 9));
+        let mut cfg = SearchConfig::strongest();
+        cfg.ai_only = true;
+        cfg.ply = 10; // 旧节奏门槛内，现在应无效
+        let r = search(&b, BLACK, &Weights::default_weights(), &cfg);
+        assert!(r.pos == idx(7, 4) || r.pos == idx(7, 9), "应立即成五");
     }
 
     #[test]
     fn opening_move_is_near_center() {
         let b = empty_board();
-        let cfg = SearchConfig::for_level("medium");
+        let cfg = SearchConfig::strongest();
         let r = search(&b, BLACK, &Weights::default_weights(), &cfg);
         let (row, col) = rc(r.pos);
         assert!(row >= 5 && row <= 9 && col >= 5 && col <= 9, "落点 {} 不在中心区域", r.pos);
     }
 
     #[test]
-    fn hard_level_has_more_depth_than_easy() {
-        assert!(SearchConfig::for_level("hard").depth > SearchConfig::for_level("easy").depth);
-        assert!(SearchConfig::for_level("hard").noise < SearchConfig::for_level("easy").noise);
+    fn all_levels_use_unified_strongest_config() {
+        // 无难度分档：任意 level 都返回同一最强配置（无噪声）
+        for lv in ["easy", "medium", "hard"] {
+            let cfg = SearchConfig::for_level(lv);
+            assert_eq!(cfg.depth, 3);
+            assert_eq!(cfg.noise, 0.0);
+        }
     }
 
     #[test]

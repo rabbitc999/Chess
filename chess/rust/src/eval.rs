@@ -1,4 +1,5 @@
 use crate::types::*;
+use crate::nnue::{self, Network, FEATURES};
 
 #[derive(Clone, Debug)]
 pub struct Weights {
@@ -72,6 +73,47 @@ pub fn weights_to_json(w: &Weights, games: u32, win_rate: f64) -> String {
     format!("{{\n  \"material\": [{}],\n  \"pst\": [{}],\n  \"meta\": {{\"games\": {}, \"baseline_win_rate\": {:.4}, \"algorithm\": \"actor-critic REINFORCE+TD\"}}\n}}\n",
         arr(&w.material), arr(&w.pst), games, win_rate)
 }
+
+// ---- NNUE ----
+
+/// 将棋盘映射成 NNUE 稀疏特征。特征索引 = 棋子类型相对视角(0..14) × 90 + 格子(0..90)。
+/// 己方 7 类占 0..7，对方 7 类占 7..14；黑方视角对行做镜像 9-row，使其与红方共用坐标系。
+/// 返回 (红方视角活跃特征, 黑方视角活跃特征)。
+pub fn nnue_active_features(board: &Board) -> (Vec<usize>, Vec<usize>) {
+    let mut red: Vec<usize> = Vec::with_capacity(32);
+    let mut black: Vec<usize> = Vec::with_capacity(32);
+    for sq in 0..90usize {
+        let p = board[sq];
+        if p == EMPTY { continue; }
+        let color = color_of(p);
+        let ty = type_of(p) as usize; // 1..7
+        let row = row_of(sq) as usize;
+        let col = col_of(sq) as usize;
+        let sq_red = row * 9 + col;              // 红方视角：原样
+        let sq_black = (9 - row) * 9 + col;      // 黑方视角：行镜像
+        let rel_red = if color == RED { ty - 1 } else { 7 + ty - 1 };
+        let rel_black = if color == BLACK { ty - 1 } else { 7 + ty - 1 };
+        red.push(rel_red * 90 + sq_red);
+        black.push(rel_black * 90 + sq_black);
+    }
+    debug_assert!(red.iter().chain(black.iter()).all(|&f| f < FEATURES));
+    (red, black)
+}
+
+/// 用 NNUE 网络评估棋盘，返回指定方视角分数（兵=1 单位）。
+pub fn evaluate_nnue(board: &Board, side: u8, net: &Network) -> f32 {
+    let (red, black) = nnue_active_features(board);
+    let v = net.evaluate_active(&red, &black); // 红方视角
+    if side == RED { v } else { -v }
+}
+
+/// 搜索用 NNUE 分数（centipawn 量级，与线性评估一致：×1000）。
+pub fn evaluate_nnue_cp(board: &Board, side: u8, net: &Network) -> i32 {
+    (evaluate_nnue(board, side, net) * 1000.0).round() as i32
+}
+
+/// 从权重 JSON 读取 NNUE 网络，失败返回 None
+pub fn nnue_from_json(text: &str) -> Option<Network> { nnue::load_nnue(text) }
 
 /// 从本项目生成的权重 JSON 中读取两个数组；解析失败时返回默认权重
 pub fn weights_from_json(text: &str) -> Option<Weights> {

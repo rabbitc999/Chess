@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chooseMoveSync, currentWeights, levelLabel } from '../src/ai.js';
+import { chooseMoveSync, currentWeights, TOP_K, SEARCH_DEPTH } from '../src/ai.js';
 import { BLACK, emptyBoard, idx } from '../src/types.js';
 
 describe('围棋 AI', () => {
@@ -7,30 +7,23 @@ describe('围棋 AI', () => {
     expect(currentWeights()).toHaveLength(8);
   });
 
-  it('相同种子给出相同走法', () => {
+  it('统一最强选点配置（无难度分档）', () => {
+    expect(TOP_K).toBe(1);
+    expect(SEARCH_DEPTH).toBe(5);
+  });
+
+  it('相同局面给出确定性走法（无噪声、无随机采样）', () => {
     const board = emptyBoard();
     board[idx(9, 9)] = BLACK;
-    const a = chooseMoveSync(board, 2, 'medium', 1234, 0);
-    const b = chooseMoveSync(board, 2, 'medium', 1234, 0);
+    const a = chooseMoveSync(board, 2);
+    const b = chooseMoveSync(board, 2);
     expect(a.pos).toBe(b.pos);
     expect(a.score).toBe(b.score);
   });
 
-  it('困难档评估节点不少于简单档', () => {
-    const board = emptyBoard();
-    const easy = chooseMoveSync(board, BLACK, 'easy', 7, 0);
-    const hard = chooseMoveSync(board, BLACK, 'hard', 7, 0);
-    expect(hard.nodes).toBeGreaterThanOrEqual(easy.nodes);
-  });
-
   it('走法合法且非空', () => {
-    const r = chooseMoveSync(emptyBoard(), BLACK, 'hard', 99, 0);
+    const r = chooseMoveSync(emptyBoard(), BLACK);
     expect(r.pos).toBeGreaterThanOrEqual(0);
     expect(r.pos).toBeLessThan(361);
-  });
-
-  it('难度标签', () => {
-    expect(levelLabel('easy')).toBe('简单');
-    expect(levelLabel('hard')).toBe('困难');
   });
 });

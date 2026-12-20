@@ -2,10 +2,15 @@ use xiangqi_backend::engine::{do_move, from_fen, in_check, initial_board, to_fen
 use xiangqi_backend::eval::{build_pst, default_weights, evaluate_red, extract_features, weights_from_json, weights_to_json};
 use xiangqi_backend::moves::{game_status, legal_moves, pseudo_moves};
 use xiangqi_backend::rl::{train, TrainConfig};
-use xiangqi_backend::search::{make_rng, Engine, Pacing, MATE};
+use xiangqi_backend::search::{make_rng, Engine, MATE};
 use xiangqi_backend::types::*;
 
 const START_FEN: &str = "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w";
+
+fn model_path() -> String {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    manifest.parent().unwrap().join("models/rl-weights.json").to_string_lossy().into()
+}
 
 fn sq(r: i32, c: i32) -> u8 { rc(r, c) as u8 }
 
@@ -156,11 +161,11 @@ fn search_returns_legal_move_and_finds_mate() {
 }
 
 #[test]
-fn pacing_avoids_early_mate_but_allows_after_threshold() {
+fn search_allows_decisive_move_without_pacing() {
+    // 无节奏限制时，搜索应能正常选择一步将死着法（原汁原味：不为观战人为拖延）
     let pst = build_pst();
     let w = default_weights();
     let (mut b, side) = fen_board("R3k4/3R5/9/9/9/9/9/9/9/3K5 w");
-    // 收集所有一步将死着法
     let mut mates = Vec::new();
     for m in legal_moves(&mut b, side) {
         let c = do_move(&mut b, m);
@@ -171,17 +176,38 @@ fn pacing_avoids_early_mate_but_allows_after_threshold() {
     assert!(!mates.is_empty(), "测试局面应存在一步将死");
 
     let mut rng = make_rng(9);
-    // 节奏期内：不得选择制胜着法
-    let mut e1 = Engine::new(&w, &pst);
-    e1.set_pacing(Some(Pacing { ply: 10, min_win_ply: 50, target_win_ply: 50 }));
-    let paced = e1.search(&mut b, side, 1, 0, 0.0, &mut rng).expect("应有走法");
-    assert!(!mates.contains(&paced.mv), "节奏期内不应提前将死");
+    let mut e = Engine::new(&w, &pst);
+    let r = e.search(&mut b, side, 1, 0, 0.0, &mut rng).expect("应有走法");
+    assert!(mates.contains(&r.mv), "无节奏限制时应允许将死");
+}
 
-    // 解禁后：可以正常选择制胜着法
-    let mut e2 = Engine::new(&w, &pst);
-    e2.set_pacing(Some(Pacing { ply: 50, min_win_ply: 50, target_win_ply: 50 }));
-    let free = e2.search(&mut b, side, 1, 0, 0.0, &mut rng).expect("应有走法");
-    assert!(mates.contains(&free.mv), "解禁后应允许将死");
+#[test]
+fn nnue_engine_produces_legal_moves() {
+    let pst = build_pst();
+    let w = default_weights();
+    let text = std::fs::read_to_string(model_path()).unwrap_or_default();
+    let net = xiangqi_backend::eval::nnue_from_json(&text);
+    assert!(net.is_some(), "模型文件应含 nnue 网络");
+    let net = net.unwrap();
+    let mut b = initial_board();
+    let mut engine = Engine::new(&w, &pst);
+    engine.set_nnue(&net);
+    let mut rng = make_rng(11);
+    let res = engine.search(&mut b, RED, 2, 0, 0.0, &mut rng).expect("应有走法");
+    assert!(legal_moves(&mut b, RED).contains(&res.mv), "NNUE 引擎应返回合法走法");
+    assert!(res.nodes > 0);
+}
+
+#[test]
+fn nnue_evaluates_material_imbalance() {
+    // NNUE 网络应能识别子力优势（红方多车 -> 红视角为正）
+    let text = std::fs::read_to_string(model_path()).unwrap_or_default();
+    let net = xiangqi_backend::eval::nnue_from_json(&text).expect("应有 nnue");
+    let mut b = initial_board();
+    let base = xiangqi_backend::eval::evaluate_nnue(&b, RED, &net);
+    b[rc(5, 5)] = make_piece(RED, ROOK);
+    let boosted = xiangqi_backend::eval::evaluate_nnue(&b, RED, &net);
+    assert!(boosted > base, "多一个红车后红方评估应上升: {} -> {}", base, boosted);
 }
 
 #[test]

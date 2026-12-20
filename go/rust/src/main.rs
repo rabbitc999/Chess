@@ -28,6 +28,31 @@ fn main() {
                 Err(e) => { eprintln!("[训练失败] {}", e); std::process::exit(1); }
             }
         }
+        "train-nnue" => {
+            let cfg = igo_backend::train_nnue::TrainConfig {
+                games: arg(&args, "--games").and_then(|s| s.parse().ok()).unwrap_or(200),
+                seed: arg(&args, "--seed").and_then(|s| s.parse().ok()).unwrap_or(20261218),
+                out: arg(&args, "--out").unwrap_or_else(|| "models/rl-weights.json".into()),
+                init_from: arg(&args, "--init-from").unwrap_or_default(),
+            };
+            let report = igo_backend::train_nnue::train(&cfg);
+            println!("[摘要] NNUE {} 局 | {} 样本 | MSE {:.4} -> {:.4} | 输出 {}",
+                report.games, report.samples, report.mse_before, report.mse_after, report.out);
+        }
+        "train-stream" => {
+            let cfg = igo_backend::train_nnue::TrainConfig {
+                games: arg(&args, "--games").and_then(|s| s.parse().ok()).unwrap_or(200),
+                seed: arg(&args, "--seed").and_then(|s| s.parse().ok()).unwrap_or(20261218),
+                out: arg(&args, "--out").unwrap_or_else(|| "models/rl-weights.json".into()),
+                init_from: arg(&args, "--init-from").unwrap_or_default(),
+            };
+            let chunk: u32 = arg(&args, "--chunk").and_then(|s| s.parse().ok()).unwrap_or(200);
+            let epochs: usize = arg(&args, "--epochs").and_then(|s| s.parse().ok()).unwrap_or(3);
+            let ckpt: u32 = arg(&args, "--ckpt").and_then(|s| s.parse().ok()).unwrap_or(10000);
+            let report = igo_backend::train_nnue::train_stream(&cfg, chunk, epochs, ckpt);
+            println!("[摘要] 流式 NNUE {} 局 | {} 样本 | MSE {:.4} -> {:.4} | 输出 {}",
+                report.games, report.samples, report.mse_before, report.mse_after, report.out);
+        }
         "simulate" => {
             let games = arg(&args, "--games").and_then(|s| s.parse().ok()).unwrap_or(30usize);
             let s = simulate(games);

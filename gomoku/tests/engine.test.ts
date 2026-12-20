@@ -46,32 +46,23 @@ describe('评估与搜索', () => {
     expect(r.pos).toBe(idx(7, 7));
   });
 
-  it('相同种子可复现，不同种子在噪声下能产生不同走法', () => {
-    // 构造中心对称的开放局面，让前 4 名候选分数接近，便于噪声改变选点
+  it('无噪声：任意种子与噪声参数都给出同一确定性走法', () => {
     const b = emptyBoard();
     b[idx(7, 7)] = BLACK;
     b[idx(7, 8)] = WHITE;
     const a = localSearch(b, BLACK, WEIGHTS, 1, 1.0, 123);
-    const again = localSearch(b, BLACK, WEIGHTS, 1, 1.0, 123);
-    expect(a.pos).toBe(again.pos); // 同种子必须一致
-
-    const seen = new Set<number>();
-    for (let s = 1; s <= 24; s++) seen.add(localSearch(b, BLACK, WEIGHTS, 1, 1.0, s * 2654435761).pos);
-    expect(seen.size).toBeGreaterThan(1); // 不同种子应走出不同点
+    const again = localSearch(b, BLACK, WEIGHTS, 1, 0.0, 999);
+    expect(a.pos).toBe(again.pos); // 噪声/种子被忽略，始终取最优
   });
 
-  it('AI 对战节奏控制在解禁前不会提前成五', () => {
+  it('无节奏限制：立即成五不受手数门槛影响', () => {
     const b = emptyBoard();
     for (let c = 5; c < 9; c++) b[idx(7, c)] = BLACK;
     b[idx(2, 2)] = WHITE;
     const early = localSearch(b, BLACK, WEIGHTS, 2, 0, 1, {
       aiOnly: true, ply: 10, minWinPly: 50, targetWinPly: 80,
     });
-    expect(early.pos === idx(7, 4) || early.pos === idx(7, 9)).toBe(false);
-    const late = localSearch(b, BLACK, WEIGHTS, 2, 0, 1, {
-      aiOnly: true, ply: 80, minWinPly: 50, targetWinPly: 80,
-    });
-    expect(late.pos === idx(7, 4) || late.pos === idx(7, 9)).toBe(true);
+    expect(early.pos === idx(7, 4) || early.pos === idx(7, 9)).toBe(true);
   });
 
   it('零噪声时种子不影响走法（确定性最优）', () => {
