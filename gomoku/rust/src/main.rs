@@ -4,6 +4,7 @@ use gomoku_backend::rl::{train, TrainConfig};
 use gomoku_backend::search::{search, SearchConfig};
 use gomoku_backend::types::*;
 
+/// 读取命令行参数：找到 name 后的下一个值，缺失则用 default
 fn arg(name: &str, default: &str) -> String {
     let args: Vec<String> = std::env::args().collect();
     args.iter()
@@ -13,6 +14,7 @@ fn arg(name: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_string())
 }
 
+/// 打印命令行用法（serve / train / train-nnue / train-stream / simulate / move）
 fn usage() {
     println!("用法：");
     println!("  gomoku serve --port 18082 --weights models/rl-weights.json");
@@ -21,6 +23,7 @@ fn usage() {
     println!("  gomoku simulate --games 100 --weights models/rl-weights.json");
 }
 
+/// 程序入口：按第一个参数分发到 serve / train / train-nnue / train-stream / simulate / move
 fn main() {
     let cmd = std::env::args().nth(1).unwrap_or_else(|| "serve".into());
     match cmd.as_str() {

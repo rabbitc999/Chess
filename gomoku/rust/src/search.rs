@@ -11,6 +11,7 @@ use crate::types::*;
 
 const MATE: f64 = 1.0e8;
 
+/// 搜索配置：深度、候选数、噪声、时限、随机种子与节奏/禁手参数
 #[derive(Clone, Debug)]
 pub struct SearchConfig {
     pub depth: u8,
@@ -44,6 +45,7 @@ impl SearchConfig {
     pub fn for_level(_level: &str) -> Self { Self::strongest() }
 }
 
+/// 一次搜索的结果：落点、评分、访问节点数、实际深度、耗时（毫秒）
 #[derive(Clone, Debug)]
 pub struct SearchResult {
     pub pos: usize,
@@ -53,6 +55,7 @@ pub struct SearchResult {
     pub ms: u64,
 }
 
+/// 置换表条目：已搜深度、分数、边界标志(0=精确 1=下界 2=上界)与最佳着法
 #[derive(Clone, Copy)]
 struct TTEntry {
     depth: i32,
@@ -61,12 +64,14 @@ struct TTEntry {
     best: usize,
 }
 
+/// Zobrist 哈希：为每个 (格子,颜色) 与行棋方预生成随机键，用于置换表键
 struct Zobrist {
     keys: Vec<u64>,
     side_key: u64,
 }
 
 impl Zobrist {
+    /// 用固定种子生成哈希键，保证同一局面哈希一致
     fn new() -> Self {
         let mut rng = Rng::new(0xC0FFEE123456789);
         let mut keys = Vec::with_capacity(CELLS * 2);
@@ -74,6 +79,7 @@ impl Zobrist {
         Zobrist { keys, side_key: rng.next() }
     }
 
+    /// 计算局面的 Zobrist 哈希：异或所有棋子的键，黑方行棋时再异或 side_key
     fn hash(&self, board: &Board, side: u8) -> u64 {
         let mut h = if side == BLACK { self.side_key } else { 0 };
         for p in 0..CELLS {
@@ -85,6 +91,7 @@ impl Zobrist {
     }
 }
 
+/// 搜索器：持有棋盘可变借用与配置，封装 negamax、置换表、计时等状态
 struct Searcher<'a> {
     board: &'a mut Board,
     side: u8,
@@ -99,10 +106,12 @@ struct Searcher<'a> {
 }
 
 impl<'a> Searcher<'a> {
+    /// 是否已到达时间上限（time_ms 为 0 表示不限制）
     fn time_up(&self) -> bool {
         self.cfg.time_ms > 0 && self.start.elapsed().as_millis() as u64 >= self.cfg.time_ms
     }
 
+    /// 叶节点评估：线性分 +（可选）NNUE 分×0.6（两者量级接近）
     fn eval(&self, side: u8) -> f64 {
         evaluate(self.board, side, self.weights)
             + match self.nnue {
@@ -111,6 +120,8 @@ impl<'a> Searcher<'a> {
             }
     }
 
+    /// negamax + alpha-beta 主递归：双方统一用当前 side 视角评分，子节点取负切换视角。
+    /// 含计时中断、置换表剪枝、TT 最佳着法优先、立即成五早停与置换表写回。
     fn negamax(&mut self, side: u8, depth: i32, mut alpha: f64, beta: f64, ply: i32) -> f64 {
         self.nodes += 1;
         if (self.nodes & 255) == 0 && self.time_up() {
@@ -140,6 +151,7 @@ impl<'a> Searcher<'a> {
             .filter(|m| !is_forbidden(self.board, m.pos, side, self.cfg.forbidden))
             .collect();
         if moves.is_empty() { return 0.0; }
+        // 把置换表记录的最佳着法提到首位，增强剪枝（着法排序）
         if tt_move < CELLS {
             if let Some(i) = moves.iter().position(|m| m.pos == tt_move) {
                 let m = moves.remove(i);
@@ -151,11 +163,13 @@ impl<'a> Searcher<'a> {
         let mut best = f64::NEG_INFINITY;
         let mut best_move = moves[0].pos;
         for mv in moves {
+            // 立即成五直接给接近 MATE 的胜分，ply 越小分越高（越快取胜越好）
             if is_winning_move(self.board, mv.pos, side) {
                 best = MATE - ply as f64;
                 best_move = mv.pos;
                 break;
             }
+            // 试落 -> 递归 -> 撤销，保持棋盘不变
             self.board[mv.pos] = side;
             let score = -self.negamax(opposite(side), depth - 1, -beta, -alpha, ply + 1);
             self.board[mv.pos] = EMPTY;
@@ -167,6 +181,7 @@ impl<'a> Searcher<'a> {
             if score > alpha { alpha = score; }
             if alpha >= beta { break; }
         }
+        // 未被时间中断时写回置换表：根据 best 与 alpha/beta 关系标注边界类型
         if !self.stopped {
             let flag = if best <= orig_alpha { 2 } else if best >= beta { 1 } else { 0 };
             self.tt.insert(key, TTEntry { depth, score: best, flag, best: best_move });
@@ -174,7 +189,8 @@ impl<'a> Searcher<'a> {
         best
     }
 
-    /// 返回按分数排序的 (pos, score)
+    /// 根节点搜索：逐个试着并返回按分数降序排列的 (落点, 分数)。
+    /// 候选不足时退化为邻域点；用上一轮迭代的分数排序以增强剪枝。
     fn root(&mut self, depth: i32, previous: &HashMap<usize, f64>) -> Vec<(usize, f64)> {
         let mut moves: Vec<Move> = candidates(self.board, self.side, self.cfg.candidates)
             .into_iter()
@@ -224,6 +240,8 @@ pub fn search_with_nnue(board: &Board, side: u8, weights: &Weights, cfg: &Search
     search_impl(board, side, weights, cfg, Some(net))
 }
 
+/// 搜索实现：先处理立即胜/堵，再逐层迭代加深，最后做禁手兜底。
+/// nnue 为 Some 时启用 NNUE 混合评估。
 fn search_impl(board: &Board, side: u8, weights: &Weights, cfg: &SearchConfig,
                nnue: Option<&Network>) -> SearchResult {
     let start = Instant::now();
@@ -268,6 +286,7 @@ fn search_impl(board: &Board, side: u8, weights: &Weights, cfg: &SearchConfig,
     let mut best_score = 0.0;
     let mut pool: Vec<usize> = Vec::new();
 
+    // 迭代加深：逐层搜索，用上一层结果排序下一层；超时则停在已完成的深度
     for depth in 1..=cfg.depth as i32 {
         let pairs = s.root(depth, &previous);
         if pairs.is_empty() { break; }
@@ -318,6 +337,7 @@ pub struct SimulateStats {
 
 /// 按统一最强搜索模拟多局，统计对局长度分布（不设步数上限、不人为控制平均或最长手数）。
 /// 双方每步都用 3 层无噪声搜索，对局自然进行到分出胜负或棋盘填满。
+/// _seed 保留兼容旧调用（确定性搜索无需随机种子）。
 pub fn simulate_ai_games(weights: &Weights, games: usize, _seed: u64) -> SimulateStats {
     simulate_ai_games_capped(weights, games)
 }
@@ -344,6 +364,7 @@ pub fn simulate_ai_games_with_tempo(
     simulate_ai_games(weights, games, seed)
 }
 
+/// 模拟多局 AI 对战的核心实现：统计胜负、平均/最短/最长手数与短局数
 fn simulate_ai_games_capped(weights: &Weights, games: usize) -> SimulateStats {
     let mut min_plies = usize::MAX;
     let mut max_plies = 0usize;
@@ -410,6 +431,7 @@ mod tests {
     use super::*;
     use crate::engine::empty_board;
 
+    /// 有四连时应直接成五
     #[test]
     fn takes_immediate_win() {
         let mut b = empty_board();
@@ -422,6 +444,7 @@ mod tests {
         assert_eq!(r.score, MATE);
     }
 
+    /// 对方有四连时应封堵
     #[test]
     fn blocks_immediate_loss() {
         let mut b = empty_board();
@@ -433,6 +456,7 @@ mod tests {
         assert!(r.pos == idx(7, 4) || r.pos == idx(7, 9));
     }
 
+    /// 四连局面应直接成五，不受旧节奏门槛影响
     #[test]
     fn no_pacing_takes_immediate_win() {
         // 无节奏限制：四连局面应直接成五，不因手数门槛拖延（原汁原味）
@@ -447,6 +471,7 @@ mod tests {
         assert!(r.pos == idx(7, 4) || r.pos == idx(7, 9), "应立即成五");
     }
 
+    /// 开局落点应位于中心区域
     #[test]
     fn opening_move_is_near_center() {
         let b = empty_board();
@@ -456,6 +481,7 @@ mod tests {
         assert!(row >= 5 && row <= 9 && col >= 5 && col <= 9, "落点 {} 不在中心区域", r.pos);
     }
 
+    /// 所有难度档都返回同一最强配置（无噪声）
     #[test]
     fn all_levels_use_unified_strongest_config() {
         // 无难度分档：任意 level 都返回同一最强配置（无噪声）
@@ -466,6 +492,7 @@ mod tests {
         }
     }
 
+    /// 启用禁手时不应落在双三点
     #[test]
     fn forbidden_mode_avoids_double_three_point() {
         let mut b = empty_board();

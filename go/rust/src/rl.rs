@@ -7,6 +7,14 @@ use crate::types::*;
 const MAX_PLIES: usize = 100;
 
 /// 一局自对弈。agent_color 使用 candidate 权重，另一方使用 baseline 权重。
+/// 双方都遵守连续虚着终局、劫争禁回提与 100 手硬上限；领先方在对方虚着后选择虚着以尽快终局。
+/// # Arguments
+/// * `candidate` - 待评估的候选权重
+/// * `baseline` - 基线权重
+/// * `agent_color` - 候选权重执棋的颜色
+/// * `seed` - 随机种子，保证对局可复现
+/// # Returns
+/// (胜方颜色, 总局数)
 fn play_game(candidate: &Weights, baseline: &Weights, agent_color: i32, seed: u64) -> (i32, usize) {
     let mut board = empty_board();
     let mut rng = Rng::new(seed);
@@ -42,7 +50,15 @@ fn play_game(candidate: &Weights, baseline: &Weights, agent_color: i32, seed: u6
     (score_board(&board, &[]).winner, plies)
 }
 
-/// 适应度：只看对基线的胜负，不加入对局长度 shaping（原汁原味：胜负即目标）
+/// 适应度：只看对基线的胜负，不加入对局长度 shaping（胜负即目标）。
+/// 通过双方轮换执黑消除先手优势，平局记 0.5。
+/// # Arguments
+/// * `candidate` - 候选权重
+/// * `baseline` - 基线权重
+/// * `games` - 对局数
+/// * `seed_base` - 种子基数，每局用不同偏移
+/// # Returns
+/// 平均得分，范围 [0, 1]
 fn fitness(candidate: &Weights, baseline: &Weights, games: usize, seed_base: u64) -> f64 {
     let mut total = 0.0;
     for g in 0..games {
@@ -54,6 +70,12 @@ fn fitness(candidate: &Weights, baseline: &Weights, games: usize, seed_base: u64
     total / games as f64
 }
 
+/// 对 8 个权重各加一个 [-sigma, sigma] 的均匀扰动，产生一个候选解。
+/// 这是进化策略的变异算子，sigma 随训练轮次衰减以逐步收敛。
+/// # Arguments
+/// * `w` - 被变异的权重
+/// * `rng` - 随机数发生器
+/// * `sigma` - 扰动幅度
 fn mutate(w: &Weights, rng: &mut Rng, sigma: f64) -> Weights {
     let mut next = w.clone();
     for i in 0..8 {
@@ -62,16 +84,23 @@ fn mutate(w: &Weights, rng: &mut Rng, sigma: f64) -> Weights {
     next
 }
 
+/// 强化学习训练结果摘要
 #[derive(Clone, Debug)]
 pub struct TrainSummary {
+    /// 实际进行的对局总数
     pub games: usize,
+    /// 训练轮数
     pub rounds: usize,
+    /// 训练前对基线的平均得分
     pub fitness_before: f64,
+    /// 训练后对基线的平均得分
     pub fitness_after: f64,
+    /// 学到的 8 维权重
     pub weights: [f64; 8],
 }
 
 impl TrainSummary {
+    /// 序列化摘要为 JSON，供命令行打印与日志解析。
     pub fn to_json(&self) -> String {
         let w = self.weights.iter().map(|v| format!("{:.4}", v)).collect::<Vec<_>>().join(", ");
         format!(
@@ -81,7 +110,12 @@ impl TrainSummary {
     }
 }
 
-/// 训练入口：games 为总对局预算，每轮采样 10 组扰动，每组对基线打 4 局
+/// 训练入口：games 为总对局预算，每轮采样 10 组扰动，每组对基线打 4 局。
+/// 每轮保留当前最优，只有候选适应度更高才替换；sigma 随轮次线性衰减。
+/// # Arguments
+/// * `games` - 总对局预算
+/// * `init_zero` - 为 true 时从全零权重开始，否则从默认权重开始
+/// * `out` - 权重输出路径
 pub fn train(games: usize, init_zero: bool, out: &str) -> Result<TrainSummary, String> {
     let baseline = Weights::default();
     let mut best = if init_zero { Weights::zero() } else { baseline.clone() };
@@ -118,9 +152,13 @@ pub fn train(games: usize, init_zero: bool, out: &str) -> Result<TrainSummary, S
     })
 }
 
+/// 自对弈模拟统计：用于观察默认权重下对局长度分布
 #[derive(Clone, Copy, Debug)]
 pub struct SimSummary { pub games: usize, pub avg_plies: f64, pub min_plies: usize, pub max_plies: usize }
 
+/// 用默认权重自对弈若干局，统计平均/最短/最长手数。
+/// # Arguments
+/// * `games` - 对局数
 pub fn simulate(games: usize) -> SimSummary {
     let w = Weights::default();
     let mut total = 0usize;
@@ -146,6 +184,7 @@ mod tests {
     use crate::eval::parse_weights;
     use std::fs;
 
+    /// 短训练应把可解析的 8 维权重写入临时文件
     #[test]
     fn short_training_writes_weights() {
         let path = std::env::temp_dir().join("igo-test-weights.json");
@@ -157,6 +196,7 @@ mod tests {
         let _ = fs::remove_file(&path);
     }
 
+    /// 模拟统计的手数应为正且最大值不小于最小值
     #[test]
     fn simulation_returns_ply_stats() {
         let s = simulate(3);

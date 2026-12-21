@@ -33,11 +33,13 @@ pub struct Tempo {
 }
 
 impl Default for Tempo {
+    /// 默认节奏：50 手前不主动成五，80 手后解禁
     fn default() -> Self {
         Tempo { min_win_ply: 50, target_win_ply: 80 }
     }
 }
 
+/// 线性评估权重：16 维权重 + 节奏参数
 #[derive(Clone, Copy, Debug)]
 pub struct Weights {
     pub w: [f64; DIM],
@@ -45,10 +47,12 @@ pub struct Weights {
 }
 
 impl Default for Weights {
+    /// 默认权重即内置棋型权重
     fn default() -> Self { Self::default_weights() }
 }
 
 impl Weights {
+    /// 构造内置默认权重：己方特征为正、对方为负，五连权重最高
     pub fn default_weights() -> Self {
         let base = [1_000_000.0, 120_000.0, 12_000.0, 9_000.0, 900.0, 450.0, 60.0, 8.0];
         let mut w = [0.0; DIM];
@@ -64,6 +68,7 @@ impl Weights {
         w
     }
 
+    /// 序列化为权重 JSON：包含版本、特征名、16 维权重与节奏参数
     pub fn to_json(&self) -> String {
         let vals: Vec<String> = self.w.iter().map(|x| format!("{:.6}", x)).collect();
         format!(
@@ -75,6 +80,7 @@ impl Weights {
         )
     }
 
+    /// 从权重 JSON 解析 16 维权重与节奏参数；字段缺失或格式非法返回 None
     pub fn from_json(text: &str) -> Option<Self> {
         let key = "\"weights\"";
         let at = text.find(key)? + key.len();
@@ -109,6 +115,7 @@ impl Weights {
     }
 }
 
+/// 便捷函数：返回内置默认权重
 pub fn default_weights() -> Weights { Weights::default_weights() }
 
 /// 预先生成所有直线（行/列/正斜/反斜）的格子索引
@@ -143,6 +150,8 @@ fn lines() -> &'static Vec<Vec<usize>> {
 }
 
 /// 抽取单方特征。窗口中不含对方子时按己方子数分类，端点为空视为「活」。
+/// 抽取单方 8 维棋型特征：五连、活四、冲四、活三、眠三、活二、眠二、中心控制。
+/// 在每条直线上滑 5 格窗口，窗口内无对方子时按己方子数分类，两端皆空记"活"。
 pub fn extract_one(board: &Board, color: u8) -> [f64; FEAT] {
     let mut f = [0.0; FEAT];
     let opp = opposite(color);
@@ -207,6 +216,7 @@ pub fn extract_features(board: &Board, side: u8) -> [f64; DIM] {
     out
 }
 
+/// 权重与特征向量做点积，得到局面分
 #[inline]
 pub fn dot(w: &Weights, f: &[f64; DIM]) -> f64 {
     let mut s = 0.0;
@@ -214,6 +224,7 @@ pub fn dot(w: &Weights, f: &[f64; DIM]) -> f64 {
     s
 }
 
+/// 线性评估器：从 side 视角抽取特征并做点积，返回局面分
 pub fn evaluate(board: &Board, side: u8, w: &Weights) -> f64 {
     dot(w, &extract_features(board, side))
 }
@@ -266,6 +277,7 @@ pub fn evaluate_nnue(board: &Board, side: u8, net: &Network) -> f64 {
     if side == BLACK { scaled } else { -scaled }
 }
 
+/// 从权重 JSON 中解析 NNUE 网络（便捷转发到 nnue::load_nnue）
 pub fn nnue_from_json(text: &str) -> Option<Network> { nnue::load_nnue(text) }
 
 /// 从 JSON 文件加载权重；失败时回退默认权重
@@ -291,6 +303,7 @@ pub fn has_winner(board: &Board) -> bool {
 mod tests {
     use super::*;
 
+    /// 权重 JSON 序列化后能无损解析回来
     #[test]
     fn json_roundtrip() {
         let w = default_weights();
@@ -299,6 +312,7 @@ mod tests {
         for i in 0..DIM { assert!((w.w[i] - back.w[i]).abs() < 1e-4); }
     }
 
+    /// 节奏参数能随权重 JSON 一起往返
     #[test]
     fn tempo_roundtrip() {
         let mut w = default_weights();
@@ -309,6 +323,7 @@ mod tests {
         assert_eq!(back.tempo.target_win_ply, 70);
     }
 
+    /// 五连应被 8 维特征识别为 FIVE
     #[test]
     fn five_detected_by_features() {
         let mut b = vec![EMPTY; CELLS];
@@ -317,6 +332,7 @@ mod tests {
         assert!(f[FIVE] >= 1.0, "五连应被识别: {:?}", f);
     }
 
+    /// 活四的评估分应高于被堵的四连
     #[test]
     fn open_four_outscores_blocked_four() {
         let mut open = vec![EMPTY; CELLS];
@@ -327,6 +343,7 @@ mod tests {
         assert!(evaluate(&open, BLACK, &w) > evaluate(&blocked, BLACK, &w));
     }
 
+    /// 对方有四连时，从己方视角评估应为负（防守压力）
     #[test]
     fn defense_makes_positive_score() {
         let mut b = vec![EMPTY; CELLS];

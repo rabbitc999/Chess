@@ -4,10 +4,12 @@ use xiangqi_backend::moves::{game_status, legal_moves};
 use xiangqi_backend::search::Rng;
 use xiangqi_backend::types::*;
 
+/// 权重与 14 维红方视角特征的内积，用作走法采样的动作价值。
 fn dot(w: &Weights, f: &[f64; 14]) -> f64 {
     (0..14).map(|i| f[i] * if i < 7 { w.material[i + 1] } else { w.pst[i - 6] }).sum()
 }
 
+/// 按 softmax(动作价值 / 温度) 采样一步：先试走所有合法着法计算特征，再撤销复原棋盘。
 fn mv(board: &mut Board, side: u8, w: &Weights, pst: &[[f64; 90]; 8], t: f64, rng: &mut Rng) -> Option<Move> {
     let ms = legal_moves(board, side);
     if ms.is_empty() { return None; }
@@ -27,6 +29,7 @@ fn mv(board: &mut Board, side: u8, w: &Weights, pst: &[[f64; 90]; 8], t: f64, rn
     Some(*ms.last().unwrap())
 }
 
+/// 探针程序：用默认权重以低温度采样 200 局，统计红黑胜率与平均手数。
 fn main() {
     let pst = build_pst();
     let w = default_weights();

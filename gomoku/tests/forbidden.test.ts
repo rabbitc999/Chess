@@ -3,6 +3,7 @@ import { forbiddenKind, isForbidden } from '../src/forbidden.js';
 import { BLACK, WHITE, idx } from '../src/types.js';
 import { emptyBoard } from '../src/engine.js';
 
+// 黑方长连、双四、双三禁手判定的单元测试
 describe('五子棋禁手', () => {
   it('黑方长连禁手，白方长连合法', () => {
     const board = emptyBoard();

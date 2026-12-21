@@ -7,6 +7,11 @@ use crate::eval::{choose_move, choose_move_nnue, load_weights, nnue_from_json, W
 use crate::nnue::Network;
 use crate::types::*;
 
+/// 从 JSON 请求体中截取字符串字段值。
+/// 手写扫描避免引入 serde；不处理转义字符，够用即可。
+/// # Arguments
+/// * `body` - JSON 请求体
+/// * `key` - 字段名
 fn field_str(body: &str, key: &str) -> Option<String> {
     let needle = format!("\"{}\"", key);
     let i = body.find(&needle)? + needle.len();
@@ -17,6 +22,10 @@ fn field_str(body: &str, key: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
+/// 从 JSON 请求体中解析数值字段，遇到逗号、右花括号或空白即停止。
+/// # Arguments
+/// * `body` - JSON 请求体
+/// * `key` - 字段名
 fn field_num(body: &str, key: &str) -> Option<f64> {
     let needle = format!("\"{}\"", key);
     let i = body.find(&needle)? + needle.len();
@@ -25,6 +34,12 @@ fn field_num(body: &str, key: &str) -> Option<f64> {
     rest[..end].parse().ok()
 }
 
+/// 从 JSON 请求体中解析整数数组字段。
+/// # Arguments
+/// * `body` - JSON 请求体
+/// * `key` - 字段名
+/// # Returns
+/// 整数向量；任一元素解析失败则返回 None
 fn field_array(body: &str, key: &str) -> Option<Vec<i64>> {
     let needle = format!("\"{}\"", key);
     let i = body.find(&needle)? + needle.len();
@@ -35,6 +50,12 @@ fn field_array(body: &str, key: &str) -> Option<Vec<i64>> {
     inner.split(',').map(|s| s.trim().parse::<i64>().ok()).collect()
 }
 
+/// 解析请求中的棋盘：优先按 `moves` 着法序列重放，否则要求 `board` 恰为 361 个 0/1/2 整数。
+/// `side` 缺省为黑方；两种表示都不合法时返回 None。
+/// # Arguments
+/// * `body` - JSON 请求体
+/// # Returns
+/// (棋盘, 行棋方)
 fn board_from_request(body: &str) -> Option<(Board, i32)> {
     if let Some(moves) = field_array(body, "moves") {
         let mut b = empty_board();
@@ -55,6 +76,10 @@ fn board_from_request(body: &str) -> Option<(Board, i32)> {
     Some((cells.into_iter().map(|v| v as i32).collect(), side))
 }
 
+/// 组装完整 HTTP 响应：带 CORS 头以允许浏览器本地页面跨域调用，连接设为 close 简化处理。
+/// # Arguments
+/// * `status` - 状态行，如 "200 OK"
+/// * `body` - 响应体文本
 fn response(status: &str, body: &str) -> Vec<u8> {
     let body = format!("{}\n", body);
     format!(
@@ -63,6 +88,14 @@ fn response(status: &str, body: &str) -> Vec<u8> {
     ).into_bytes()
 }
 
+/// 处理 /move 请求：解析棋盘后调用选点，并额外返回 row/col 便于前端展示。
+/// level/seed/noise 字段仍被读取以兼容旧协议，但当前引擎忽略它们。
+/// # Arguments
+/// * `body` - JSON 请求体
+/// * `weights` - 线性权重
+/// * `nnue` - 可选 NNUE 网络
+/// # Returns
+/// JSON 响应字符串，棋盘无效时返回 error 字段
 fn handle_move(body: &str, weights: &Weights, nnue: Option<&Network>) -> String {
     let (board, side) = match board_from_request(body) {
         Some(x) => x,
@@ -86,12 +119,22 @@ fn handle_move(body: &str, weights: &Weights, nnue: Option<&Network>) -> String 
     )
 }
 
+/// 在字节流中查找子串位置，用于定位 HTTP 头尾分隔符 `\\r\\n\\r\\n`。
+/// # Arguments
+/// * `haystack` - 待搜索字节流
+/// * `needle` - 目标字节串
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || haystack.len() < needle.len() { return None; }
     (0..=haystack.len() - needle.len()).find(|&i| &haystack[i..i + needle.len()] == needle)
 }
 
 /// 启动 HTTP 服务（阻塞）
+/// 只监听本机回环地址。
+/// 协议：GET /health 探活；POST /move 选点；OPTIONS 预检；其余返回 404。
+/// 手写读取流程先按 `\\r\\n\\r\\n` 切出头部，再按 Content-Length 读满请求体，避免依赖第三方 HTTP 库。
+/// # Arguments
+/// * `port` - 监听端口
+/// * `weights_path` - 权重文件路径，同时尝试从中解析 NNUE
 pub fn serve(port: u16, weights_path: &str) -> std::io::Result<()> {
     let weights = load_weights(weights_path);
     let nnue = std::fs::read_to_string(weights_path).ok().and_then(|s| nnue_from_json(&s));
@@ -150,6 +193,7 @@ pub fn serve(port: u16, weights_path: &str) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// 请求体中的 361 格棋盘与行棋方应被正确解析
     #[test]
     fn parses_board_and_side() {
         let mut board = vec![0i64; CELLS];
@@ -161,6 +205,7 @@ mod tests {
         assert_eq!(side, WHITE);
     }
 
+    /// /move 处理函数应返回合法落点与 rust 引擎标识
     #[test]
     fn move_endpoint_returns_legal_position() {
         let mut board = vec![0i64; CELLS];

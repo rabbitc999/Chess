@@ -18,16 +18,19 @@ pub const L1: usize = 32;
 pub const QA: f32 = 16.0;
 pub const FEATURES: usize = 450; // 2 视角色 × 225 点（黑方视角镜像）
 
+/// SCReLU 激活：把 x 裁剪到 [0,QA] 后平方再除以 QA（NNUE 常用激活）
 #[inline]
 pub fn screlu(x: f32) -> f32 {
     let c = x.max(0.0).min(QA);
     c * c / QA
 }
+/// SCReLU 在 x 处的导数；x 在 (0,QA) 外梯度为 0
 #[inline]
 fn screlu_grad(x: f32) -> f32 {
     if x > 0.0 && x < QA { 2.0 * x / QA } else { 0.0 }
 }
 
+/// NNUE 网络参数：特征权重/偏置与输出权重/偏置
 #[derive(Clone, Debug)]
 pub struct Network {
     pub feature_w: Vec<f32>,   // [FEATURES * L1]
@@ -67,6 +70,7 @@ impl Network {
         v
     }
 
+    /// 序列化网络为 JSON：l1/qa/features 及四组权重偏置数组
     pub fn to_json(&self) -> String {
         let f = |x: f32| format!("{:.5}", x);
         let fw = self.feature_w.iter().map(|&x| f(x)).collect::<Vec<_>>().join(",");
@@ -77,6 +81,7 @@ impl Network {
             L1, QA as i32, FEATURES, fw, fb, ow, f(self.out_b))
     }
 
+    /// 从 JSON 解析网络；特征权重/偏置/输出权重长度不符时返回 None
     pub fn from_json(text: &str) -> Option<Self> {
         let arr = |key: &str| -> Option<Vec<f32>> {
             let needle = format!("\"{}\"", key);
@@ -129,6 +134,7 @@ pub struct Trainer {
 }
 
 impl Trainer {
+    /// 用给定网络与学习率构造 Adam 训练器，动量/二阶矩初值为 0
     pub fn new(net: Network, lr: f32) -> Self {
         let n = FEATURES * L1;
         Trainer {
@@ -193,6 +199,7 @@ impl Trainer {
         (before, self.mse(samples))
     }
 
+    /// 计算样本集上的均方误差（预测分与目标分之差的平方均值）
     pub fn mse(&self, samples: &[Sample]) -> f32 {
         if samples.is_empty() { return 0.0; }
         let mut e = 0.0;
@@ -203,6 +210,7 @@ impl Trainer {
         e / samples.len() as f32
     }
 
+    /// 返回当前训练后的网络副本
     pub fn network(&self) -> Network { self.net.clone() }
 }
 
@@ -260,10 +268,12 @@ fn strip_nnue_field(json: &str) -> String {
     cur
 }
 
+/// 从权重文件文本中加载 NNUE 网络（转发到 Network::from_json）
 pub fn load_nnue(text: &str) -> Option<Network> {
     Network::from_json(text)
 }
 
+/// 把文本写入文件，自动创建父目录；失败返回错误信息
 pub fn save_text(path: &str, text: &str) -> Result<(), String> {
     if let Some(p) = Path::new(path).parent() { let _ = fs::create_dir_all(p); }
     fs::write(path, text).map_err(|e| e.to_string())
@@ -273,10 +283,12 @@ pub fn save_text(path: &str, text: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// 测试辅助：由双视角特征与目标分构造一条样本
     fn sample(stm: &[usize], ntm: &[usize], target: f32) -> Sample {
         Sample { stm: stm.to_vec(), ntm: ntm.to_vec(), target }
     }
 
+    /// SCReLU 的形状：负数归零、区间内平方、超过 QA 饱和
     #[test]
     fn screlu_shape() {
         assert_eq!(screlu(-1.0), 0.0);
@@ -284,6 +296,7 @@ mod tests {
         assert_eq!(screlu(QA * 2.0), QA); // 饱和
     }
 
+    /// NNUE JSON 序列化后能解析回来
     #[test]
     fn json_roundtrip() {
         let n = Network::random(7);
@@ -295,6 +308,7 @@ mod tests {
         }
     }
 
+    /// 训练应降低均方误差
     #[test]
     fn training_reduces_mse() {
         let net = Network::random(3);
@@ -306,6 +320,7 @@ mod tests {
         assert!(after < before, "训练应降低 MSE: {} -> {}", before, after);
     }
 
+    /// 合并 NNUE 字段应保留原有线性权重字段
     #[test]
     fn merge_keeps_linear_fields() {
         let lin = "{\"material\":[0,1],\"pst\":[0,1]}\n";

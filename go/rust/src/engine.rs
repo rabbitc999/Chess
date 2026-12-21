@@ -3,14 +3,24 @@
 use crate::types::*;
 use std::collections::HashSet;
 
+/// 一次落子的结算结果
 #[derive(Clone, Debug)]
 pub struct PlayResult {
+    /// 提子与禁自杀判定后的新棋盘
     pub board: Board,
+    /// 被提掉的对方棋子索引
     pub captured: Vec<usize>,
+    /// 劫争禁止点，-1 表示本手未形成劫
     pub ko_point: i32,
 }
 
-/// 同色棋块及其气
+/// 同色棋块及其气：从 pos 出发用栈做洪泛，找出相连的同色棋块及该块的气。
+/// 气为 0 意味着整块被提，气为 1 意味着被打吃，是提子判定的基础。
+/// # Arguments
+/// * `board` - 当前棋盘
+/// * `pos` - 棋块中任意一子的索引
+/// # Returns
+/// (棋子索引列表, 气的索引列表)；空点位置返回两个空向量
 pub fn group_and_liberties(board: &[i32], pos: usize) -> (Vec<usize>, Vec<usize>) {
     let color = board[pos];
     if color == EMPTY { return (Vec::new(), Vec::new()); }
@@ -32,7 +42,15 @@ pub fn group_and_liberties(board: &[i32], pos: usize) -> (Vec<usize>, Vec<usize>
     (stones, libs.into_iter().collect())
 }
 
-/// 落子：处理提子、禁自杀、劫争。非法返回 None
+/// 落子：处理提子、禁自杀、劫争，非法返回 None。
+/// 先试落子再检查四邻敌块是否气尽；若自身气尽且没有提子则属自杀，返回 None。
+/// 只提一子且己方仅剩一气时形成劫，把被提点记为禁止立即回提的位置，避免无限循环。
+/// # Arguments
+/// * `board` - 落子前的棋盘，不会被修改
+/// * `pos` - 落点索引，`PASS` 表示虚着并原样返回棋盘
+/// * `side` - 落子方
+/// # Returns
+/// 结算结果；落点被占、越界或自杀时返回 None
 pub fn play_move(board: &[i32], pos: i32, side: i32) -> Option<PlayResult> {
     if pos == PASS {
         return Some(PlayResult { board: board.to_vec(), captured: Vec::new(), ko_point: -1 });
@@ -58,15 +76,26 @@ pub fn play_move(board: &[i32], pos: i32, side: i32) -> Option<PlayResult> {
     Some(PlayResult { board: next, captured, ko_point })
 }
 
+/// 终局数子结果
 #[derive(Clone, Copy, Debug)]
 pub struct Score {
+    /// 黑方子数（含围住的空点）
     pub black: f64,
+    /// 白方子数（含围住的空点），已含贴目
     pub white: f64, // 已含贴目
+    /// 胜方颜色，0 表示平局
     pub winner: i32,
+    /// 双方目数差的绝对值
     pub margin: f64,
 }
 
 /// 中国数子法：活子 + 仅被一方围住的空点；dead 中的死子按提掉处理
+/// 用洪泛找每块连通空区，只有单侧接触的一方计入地盘，双方都接触的公气不计。
+/// # Arguments
+/// * `board` - 当前棋盘
+/// * `dead` - 终局标记的死子位置切片
+/// # Returns
+/// 双方目数、胜方与目差
 pub fn score_board(board: &[i32], dead: &[usize]) -> Score {
     let mut eff = board.to_vec();
     for &p in dead {
@@ -104,6 +133,11 @@ pub fn score_board(board: &[i32], dead: &[usize]) -> Score {
 }
 
 /// 候选点：空棋盘走星位，否则取距已有棋子两格以内的空点
+/// 把搜索集中在局部接触处，避免全盘 361 点带来的分支爆炸；没有近邻空点时回退到全部空点。
+/// # Arguments
+/// * `board` - 当前棋盘
+/// # Returns
+/// 候选索引向量
 pub fn candidates(board: &[i32]) -> Vec<usize> {
     if !board.iter().any(|&v| v != EMPTY) {
         return vec![3 * N + 3, 9 * N + 9, 15 * N + 15];
@@ -131,6 +165,14 @@ pub fn candidates(board: &[i32]) -> Vec<usize> {
     out
 }
 
+/// 构造 8 维特征的公共部分，领先目数由调用方决定，以便训练时用近似值加速。
+/// 各维依次归一化到 [-1,1] 左右，便于与线性权重直接点积。
+/// # Arguments
+/// * `board` - 落子前棋盘
+/// * `side` - 落子方
+/// * `pos` - 落点索引
+/// * `res` - 该手结算结果
+/// * `lead` - 已归一化的领先目数
 fn base_features(board: &[i32], side: i32, pos: usize, res: &PlayResult, lead: f64) -> [f64; 8] {
     let opp = opposite(side);
     let (r, c) = rc(pos);
@@ -162,6 +204,12 @@ fn base_features(board: &[i32], side: i32, pos: usize, res: &PlayResult, lead: f
 }
 
 /// 与前端完全一致的 8 维特征（完整数子）
+/// 领先度取自中国数子法结果，因此推理时与前端评估可比。
+/// # Arguments
+/// * `board` - 落子前棋盘
+/// * `side` - 落子方
+/// * `pos` - 落点索引
+/// * `res` - 该手结算结果
 pub fn features(board: &[i32], side: i32, pos: usize, res: &PlayResult) -> [f64; 8] {
     let s = score_board(&res.board, &[]);
     let lead = (if side == BLACK { s.black - s.white } else { s.white - s.black }) / 40.0;
@@ -169,6 +217,12 @@ pub fn features(board: &[i32], side: i32, pos: usize, res: &PlayResult) -> [f64;
 }
 
 /// 训练用的轻量特征：用子数差近似局面领先，避免每步做全域数子
+/// 自对弈采样需要极高吞吐，牺牲少量精度换取速度。
+/// # Arguments
+/// * `board` - 落子前棋盘
+/// * `side` - 落子方
+/// * `pos` - 落点索引
+/// * `res` - 该手结算结果
 pub fn features_fast(board: &[i32], side: i32, pos: usize, res: &PlayResult) -> [f64; 8] {
     let mut mine = 0;
     let mut theirs = 0;
@@ -184,6 +238,7 @@ pub fn features_fast(board: &[i32], side: i32, pos: usize, res: &PlayResult) -> 
 mod tests {
     use super::*;
 
+    /// 填满最后一气后应提掉对方棋子
     #[test]
     fn captures_last_liberty() {
         let mut board = empty_board();
@@ -196,6 +251,7 @@ mod tests {
         assert_eq!(res.board[target], EMPTY);
     }
 
+    /// 四邻全被占据且不能提子时，自杀手应被拒绝
     #[test]
     fn suicide_is_illegal() {
         let mut board = empty_board();
@@ -204,6 +260,7 @@ mod tests {
         assert!(play_move(&board, target as i32, BLACK).is_none());
     }
 
+    /// 只提一子且自己只剩一气时应产生劫争禁止点
     #[test]
     fn ko_point_is_detected() {
         let p = 9 * N + 9;
@@ -215,6 +272,7 @@ mod tests {
         assert_eq!(res.captured.len(), 1);
     }
 
+    /// 数子应计入围住的空点并把贴目加到白方
     #[test]
     fn scoring_counts_territory_and_komi() {
         let mut board = empty_board();
@@ -226,6 +284,7 @@ mod tests {
         assert_eq!(s.winner, WHITE);
     }
 
+    /// 死子按提掉处理，标记后该方目数应下降
     #[test]
     fn dead_stones_change_score() {
         let mut board = empty_board();
@@ -235,6 +294,7 @@ mod tests {
         assert!(after.black < before.black);
     }
 
+    /// 空棋盘的候选点应直接是三个星位
     #[test]
     fn opening_candidates_are_star_points() {
         let c = candidates(&empty_board());

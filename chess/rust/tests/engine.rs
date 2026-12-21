@@ -7,16 +7,20 @@ use xiangqi_backend::types::*;
 
 const START_FEN: &str = "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w";
 
+/// 测试用权重路径：从 Cargo 清单所在目录的上一级取 models/rl-weights.json。
 fn model_path() -> String {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     manifest.parent().unwrap().join("models/rl-weights.json").to_string_lossy().into()
 }
 
+/// 测试辅助：行列转 u8 格索引，便于写断言。
 fn sq(r: i32, c: i32) -> u8 { rc(r, c) as u8 }
 
+/// 测试辅助：解析已知合法的 FEN，失败时直接 panic 以暴露测试数据错误。
 fn fen_board(fen: &str) -> (Board, u8) { from_fen(fen).unwrap() }
 
 #[test]
+/// 初始棋盘应与标准 FEN 完全一致，共 32 子且各有一将五兵。
 fn initial_setup_matches_fen() {
     let b = initial_board();
     assert_eq!(to_fen(&b, RED), START_FEN);
@@ -26,6 +30,7 @@ fn initial_setup_matches_fen() {
 }
 
 #[test]
+/// FEN 解析/生成可逆，并能正确读取走方；只有将帅的对局应判红方被将。
 fn fen_roundtrip_and_side() {
     let (b, side) = fen_board(START_FEN);
     assert_eq!(side, RED);
@@ -36,6 +41,7 @@ fn fen_roundtrip_and_side() {
 }
 
 #[test]
+/// 标准开局双方各 44 个合法走法，且伪合法与合法数量一致。
 fn initial_position_has_44_legal_moves() {
     let mut b = initial_board();
     assert_eq!(pseudo_moves(&b, RED).len(), 44);
@@ -44,6 +50,7 @@ fn initial_position_has_44_legal_moves() {
 }
 
 #[test]
+/// 马腿被黑车占住时向上跳马非法，向下跳马仍可行。
 fn horse_leg_block() {
     // 红马 (5,4)，黑车 (4,4) 蹩住向上马腿
     let (mut b, _) = fen_board("4k4/9/9/9/4r4/4N4/9/9/9/3K5 w");
@@ -56,6 +63,7 @@ fn horse_leg_block() {
 }
 
 #[test]
+/// 炮必须恰好隔一个炮架才能吃子；紧邻炮架或隔两子都不能吃。
 fn cannon_needs_screen_to_capture() {
     let (mut b, _) = fen_board("4k4/9/4r4/9/4P4/4C4/9/9/9/3K5 w");
     let moves = legal_moves(&mut b, RED);
@@ -68,6 +76,7 @@ fn cannon_needs_screen_to_capture() {
 }
 
 #[test]
+/// 象不能过河，只能在本方半场走田字。
 fn elephant_cannot_cross_river() {
     let (mut b, _) = fen_board("4k4/9/9/9/9/B8/9/9/9/3K5 w");
     let moves = legal_moves(&mut b, RED);
@@ -76,6 +85,7 @@ fn elephant_cannot_cross_river() {
 }
 
 #[test]
+/// 士与帅的所有走法终点都必须落在九宫内。
 fn advisor_and_king_stay_in_palace() {
     let (mut b, _) = fen_board("4k4/9/9/9/9/9/9/4A4/9/3K5 w");
     let moves = legal_moves(&mut b, RED);
@@ -86,6 +96,7 @@ fn advisor_and_king_stay_in_palace() {
 }
 
 #[test]
+/// 兵过河前只能直进，过河后才允许横走。
 fn soldier_sideways_only_after_river() {
     let (mut b, _) = fen_board("4k4/9/9/9/9/9/4P4/9/9/3K5 w");
     let moves = legal_moves(&mut b, RED);
@@ -97,6 +108,7 @@ fn soldier_sideways_only_after_river() {
 }
 
 #[test]
+/// 逐着试走验证 legal_moves 不会让己方被将或造成将帅照面。
 fn kings_facing_makes_move_illegal() {
     // 红帅 (9,3)，黑将 (0,4)：红方若把唯一挡子移开会造成照面
     let (mut b, _) = fen_board("4k4/9/9/9/9/9/9/9/4R4/3K4 w");
@@ -112,6 +124,7 @@ fn kings_facing_makes_move_illegal() {
 }
 
 #[test]
+/// 将死局面应判负，原因为 checkmate，胜方为对方。
 fn checkmate_detection() {
     let (mut b, side) = fen_board("R3k4/3R5/9/9/9/9/9/9/9/3K5 b");
     assert_eq!(side, BLACK);
@@ -122,6 +135,7 @@ fn checkmate_detection() {
 }
 
 #[test]
+/// 开局对称时 14 维红方视角特征全为 0，线性评估也为 0。
 fn features_are_symmetric_at_start() {
     let pst = build_pst();
     let f = extract_features(&initial_board(), &pst);
@@ -130,6 +144,7 @@ fn features_are_symmetric_at_start() {
 }
 
 #[test]
+/// 权重 JSON 序列化后再解析，数值应保持一致，并带上 games 元信息。
 fn weights_json_roundtrip() {
     let w = default_weights();
     let json = weights_to_json(&w, 42, 0.625);
@@ -142,6 +157,7 @@ fn weights_json_roundtrip() {
 }
 
 #[test]
+/// 搜索应返回合法走法并累计节点；一步杀局面也应能正常给出结果。
 fn search_returns_legal_move_and_finds_mate() {
     let pst = build_pst();
     let w = default_weights();
@@ -161,6 +177,7 @@ fn search_returns_legal_move_and_finds_mate() {
 }
 
 #[test]
+/// 枚举所有一步杀着，确认无节奏限制时搜索确实会选中其中之一。
 fn search_allows_decisive_move_without_pacing() {
     // 无节奏限制时，搜索应能正常选择一步将死着法（原汁原味：不为观战人为拖延）
     let pst = build_pst();
@@ -182,6 +199,7 @@ fn search_allows_decisive_move_without_pacing() {
 }
 
 #[test]
+/// 装载模型文件中的 NNUE 网络后，搜索仍应返回合法走法。
 fn nnue_engine_produces_legal_moves() {
     let pst = build_pst();
     let w = default_weights();
@@ -199,6 +217,7 @@ fn nnue_engine_produces_legal_moves() {
 }
 
 #[test]
+/// 凭空多一个红车时，NNUE 的红方视角评估应上升。
 fn nnue_evaluates_material_imbalance() {
     // NNUE 网络应能识别子力优势（红方多车 -> 红视角为正）
     let text = std::fs::read_to_string(model_path()).unwrap_or_default();
@@ -211,6 +230,7 @@ fn nnue_evaluates_material_imbalance() {
 }
 
 #[test]
+/// 小样本强化学习应产生对弈步数、写出可解析的权重文件，且胜率在 [0,1] 内。
 fn rl_training_changes_weights_and_writes_file() {
     let dir = std::env::temp_dir().join(format!("xiangqi_rl_test_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);

@@ -9,6 +9,7 @@ use crate::types::*;
 
 const WIN_TARGET: f32 = 8.0;
 
+/// NNUE 训练配置：局数、步数上限、随机种子、输出路径与初始化来源
 pub struct TrainConfig {
     pub games: u32,
     pub max_plies: usize,
@@ -17,12 +18,14 @@ pub struct TrainConfig {
     pub init_from: String,
 }
 impl Default for TrainConfig {
+    /// 默认配置：300 局、最多 160 手、固定种子、写入默认权重文件
     fn default() -> Self {
         TrainConfig { games: 300, max_plies: 160, seed: 20261218,
             out: "models/rl-weights.json".into(), init_from: String::new() }
     }
 }
 
+/// NNUE 训练报告：局数、样本数、训练前后 MSE 与输出路径
 #[derive(Clone, Debug)]
 pub struct TrainReport {
     pub games: u32,
@@ -32,11 +35,14 @@ pub struct TrainReport {
     pub out: String,
 }
 
+/// 计算黑方视角的目标分：线性评估 / 1000 并裁剪到 [-12,12]（兵=1 量级）
 #[inline]
 fn target_black(board: &Board, w: &Weights) -> f32 {
     (evaluate(board, BLACK, w) / 1000.0).clamp(-12.0, 12.0) as f32
 }
 
+/// 采样一局自对弈：记录沿途局面，90% 按评估贪心、10% 随机走子以增加多样性，
+/// 终局用胜负锚定目标分后把所有局面转成训练样本。
 fn sample_game(board: &Board, w: &Weights, rng: &mut Rng, samples: &mut Vec<Sample>, max_plies: usize) {
     let mut board = board.clone();
     let mut side = BLACK;
@@ -52,6 +58,7 @@ fn sample_game(board: &Board, w: &Weights, rng: &mut Rng, samples: &mut Vec<Samp
         let moves = candidates(&board, side, 10);
         if moves.is_empty() { anchor(&boards, samples, w, opposite(side)); return; }
         boards.push((board.clone(), side));
+        // 走子选择：多数按"试落后评估"贪心取最优，少数均匀随机探索
         let idx = if rng.unit() < 0.9 {
             let mut bi = 0; let mut bv = f64::NEG_INFINITY;
             for (i, &mv) in moves.iter().enumerate() {
@@ -74,11 +81,14 @@ fn sample_game(board: &Board, w: &Weights, rng: &mut Rng, samples: &mut Vec<Samp
     anchor(&boards, samples, w, winner);
 }
 
+/// 把一局记录的局面转成训练样本：目标分默认用线性评估自举；
+/// 若有胜负，则按局面靠近终局的程度(frac)把目标分向 ±WIN_TARGET 插值锚定。
 fn anchor(boards: &[(Board, u8)], samples: &mut Vec<Sample>, w: &Weights, winner: u8) {
     for (i, (b, _side)) in boards.iter().enumerate() {
         let (black, white) = nnue_active_features(b);
         let mut target = target_black(b, w); // 黑方视角
         if winner != 0 {
+            // 越接近终局，胜负信号权重越大，让局末局面更多反映真实结果
             let frac = i as f32 / boards.len() as f32;
             let sign = if winner == BLACK { 1.0 } else { -1.0 };
             target = target * (1.0 - frac) + sign * WIN_TARGET * frac;
@@ -87,6 +97,8 @@ fn anchor(boards: &[(Board, u8)], samples: &mut Vec<Sample>, w: &Weights, winner
     }
 }
 
+/// 批量 NNUE 训练：采样自对弈 -> 对称增强 -> Adam 训练 -> 合并进权重文件。
+/// 对称增强利用 V_black = -V_white，把每个样本的双视角互换并取负，翻倍数据量。
 pub fn train(cfg: &TrainConfig) -> TrainReport {
     let net = if cfg.init_from.is_empty() {
         Network::random(cfg.seed)
@@ -181,6 +193,7 @@ pub fn train_stream(cfg: &TrainConfig, chunk_games: u32, epochs: usize, ckpt_eve
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 短训练应产出有效 NNUE 且 MSE 不升
     #[test]
     fn training_produces_valid_nnue() {
         let cfg = TrainConfig { games: 3, max_plies: 40, seed: 7, out: String::new(), init_from: String::new() };

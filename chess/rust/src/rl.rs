@@ -15,6 +15,7 @@ use crate::search::Rng;
 use crate::types::*;
 use std::fs;
 
+/// 强化学习训练配置：局数、单局最大步数、随机种子、输出路径与初始权重策略。
 pub struct TrainConfig {
     pub games: u32,
     pub max_plies: u32,
@@ -25,12 +26,14 @@ pub struct TrainConfig {
 }
 
 impl Default for TrainConfig {
+    /// 默认 300 局、每局 180 步、固定种子，权重写到 models/rl-weights.json。
     fn default() -> Self {
         TrainConfig { games: 300, max_plies: 180, seed: 20261218,
             out: "models/rl-weights.json".into(), init: "default".into() }
     }
 }
 
+/// 根据配置选择初始权重：`zero` 从近乎零的知识出发，其他值用启发式权重微调。
 fn starting_weights(cfg: &TrainConfig) -> Weights {
     if cfg.init == "zero" {
         Weights { material: [0.0, 0.2, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05],
@@ -46,10 +49,12 @@ fn phi_for(board: &Board, side: u8, pst: &[[f64; 90]; 8]) -> [f64; 14] {
     std::array::from_fn(|i| if side == RED { red[i] } else { -red[i] })
 }
 
+/// 权重与 14 维特征的内积：前 7 维配子力权重，后 7 维配位置权重。
 fn dot(w: &Weights, phi: &[f64; 14]) -> f64 {
     (0..14).map(|i| phi[i] * if i < 7 { w.material[i + 1] } else { w.pst[i - 6] }).sum()
 }
 
+/// 沿特征方向更新权重（critic 的 TD 步）；更新后立刻裁剪到安全区间。
 fn apply(w: &mut Weights, phi: &[f64; 14], step: f64) {
     for i in 0..7 { w.material[i + 1] += step * phi[i]; }
     for i in 0..7 { w.pst[i + 1] += step * phi[i + 7]; }
@@ -107,6 +112,7 @@ fn eval_game(agent: &Weights, baseline: &Weights, pst: &[[f64; 90]; 8],
     (0.5 + (my_adv / 2.0).clamp(-0.5, 0.5)) as f64
 }
 
+/// 与基线策略对打 40 局（红黑各半）估计胜率；和棋按 0.5 计入，返回 [0,1]。
 fn win_rate_vs_baseline(w: &Weights, baseline: &Weights, pst: &[[f64; 90]; 8], rng: &mut Rng) -> f64 {
     let n = 40;
     let mut score = 0.0;
@@ -117,6 +123,7 @@ fn win_rate_vs_baseline(w: &Weights, baseline: &Weights, pst: &[[f64; 90]; 8], r
     score / n as f64
 }
 
+/// 训练报告：局数、训练前后权重、对基线胜率与累计步数。
 pub struct TrainReport {
     pub games: u32,
     pub initial_weights: Weights,
@@ -126,6 +133,7 @@ pub struct TrainReport {
     pub plies: u64,
 }
 
+/// 一条智能体轨迹记录：走前状态特征、所选动作特征、策略平均分特征。
 struct Step {
     phi_s: [f64; 14],
     phi_a: [f64; 14],
@@ -151,6 +159,7 @@ pub fn train(cfg: &TrainConfig, start: Option<Weights>) -> TrainReport {
     let mut best_weights = w.clone();
 
     for game in 0..cfg.games {
+        // 学习率与温度随局数缓慢衰减：前期多探索，后期收敛到稳定策略
         let alpha = 0.0025 * 0.999_f64.powi(game as i32) + 0.0002;   // actor 学习率
         let beta = 0.0015 * 0.999_f64.powi(game as i32) + 0.0001;     // critic 学习率
         let temperature = 0.18 * 0.995_f64.powi(game as i32) + 0.04;

@@ -12,26 +12,50 @@ const BACKEND_PORT = 18083;
 const NO_RUST = process.argv.includes('--no-rust');
 const NO_OPEN = process.argv.includes('--no-open');
 
+/** 静态服务器的 MIME 映射；显式声明 utf-8 避免中文页面乱码 */
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8',
   '.mjs': 'application/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
 };
+/** 统一日志前缀，便于区分前端、后端与启动器自身的输出 */
 const log = (...a) => console.log('[围棋]', ...a);
 
+/**
+ * 同步执行子进程并把输出透传到当前终端。
+ * Windows 下必须走 shell 才能正确解析 npm/cargo 等命令。
+ * @param cmd 可执行命令
+ * @param args 参数数组
+ * @returns 子进程是否成功退出
+ */
 function run(cmd, args) {
   return spawnSync(cmd, args, { cwd: ROOT, stdio: 'inherit', shell: process.platform === 'win32' }).status === 0;
 }
+/** Promise 化的延时，用于轮询等待后端就绪 */
 const delay = ms => new Promise(r => setTimeout(r, ms));
+/**
+ * 探测后端健康接口，超时或网络异常一律视为不可用。
+ * @param url 健康检查地址
+ * @returns 服务是否返回成功状态
+ */
 async function healthOk(url) {
   try { return (await fetch(url, { signal: AbortSignal.timeout(600) })).ok; } catch { return false; }
 }
 
+/**
+ * 确保前端产物存在，缺失时自动执行一次构建。
+ * @returns 前端是否就绪
+ */
 async function ensureFrontend() {
   try { await stat(path.join(ROOT, 'dist', 'app.js')); log('前端产物已就绪'); return true; }
   catch { log('正在构建前端 ...'); return run('npm', ['run', 'build']); }
 }
 
+/**
+ * 按需编译并启动 Rust 后端；编译失败或 --no-rust 时返回 null，前端会回退到内置引擎。
+ * 启动后轮询 /health 最多 6 秒，避免前端在后端尚未监听时发起请求。
+ * @returns 后端子进程句柄，或 null
+ */
 async function startBackend() {
   if (NO_RUST) { log('已指定 --no-rust，跳过后端'); return null; }
   const exe = path.join(ROOT, 'rust', 'target', 'release',
@@ -54,12 +78,18 @@ async function startBackend() {
   return child;
 }
 
+/**
+ * 启动静态文件服务器托管 index.html 与 dist 产物。
+ * 用 path.resolve + startsWith 校验阻止 ../ 路径穿越读取工作区外的文件。
+ * @returns HTTP 服务器实例
+ */
 function startStaticServer() {
   const server = http.createServer(async (req, res) => {
     try {
       const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
       const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
       const file = path.resolve(ROOT, rel);
+      // 防目录穿越：解析后的绝对路径必须仍位于项目根目录内
       if (!file.startsWith(ROOT + path.sep) && file !== ROOT) { res.writeHead(403); res.end('Forbidden'); return; }
       const data = await readFile(file);
       res.writeHead(200, { 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
@@ -81,6 +111,7 @@ function startStaticServer() {
 
 let backend = null;
 let server = null;
+/** 收到 SIGINT/SIGTERM 时先关后端与静态服务器，再延时退出以便连接收尾 */
 function shutdown() {
   log('正在停止...');
   if (backend && !backend.killed) backend.kill();

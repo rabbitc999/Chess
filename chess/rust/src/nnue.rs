@@ -18,16 +18,19 @@ pub const L1: usize = 32;
 pub const QA: f32 = 16.0;
 pub const FEATURES: usize = 1260; // 14 (己/对方 × 7 子) × 90 格
 
+/// SCReLU：把累加值截断到 [0, QA] 后平方再除以 QA；饱和区梯度为 0，抑制大激活的噪声。
 #[inline]
 pub fn screlu(x: f32) -> f32 {
     let c = x.max(0.0).min(QA);
     c * c / QA
 }
+/// SCReLU 的导数：只有 (0, QA) 区间为 2x/QA，两端饱和区为 0。
 #[inline]
 fn screlu_grad(x: f32) -> f32 {
     if x > 0.0 && x < QA { 2.0 * x / QA } else { 0.0 }
 }
 
+/// NNUE 网络参数：稀疏特征 -> 双视角累加器 -> SCReLU -> 标量输出。
 #[derive(Clone, Debug)]
 pub struct Network {
     pub feature_w: Vec<f32>,   // [FEATURES * L1]
@@ -67,6 +70,7 @@ impl Network {
         v
     }
 
+    /// 序列化为可嵌入权重文件的紧凑 JSON（数组按逗号分隔，保留 5 位小数）。
     pub fn to_json(&self) -> String {
         let f = |x: f32| format!("{:.5}", x);
         let fw = self.feature_w.iter().map(|&x| f(x)).collect::<Vec<_>>().join(",");
@@ -77,6 +81,7 @@ impl Network {
             L1, QA as i32, FEATURES, fw, fb, ow, f(self.out_b))
     }
 
+    /// 从 JSON 文本解析网络；三个数组长度必须匹配 L1 / FEATURES×L1，缺字段或坏数字返回 None。
     pub fn from_json(text: &str) -> Option<Self> {
         let arr = |key: &str| -> Option<Vec<f32>> {
             let needle = format!("\"{}\"", key);
@@ -129,6 +134,7 @@ pub struct Trainer {
 }
 
 impl Trainer {
+    /// 用给定网络与学习率创建 Adam 训练器；一阶/二阶动量数组全部清零。
     pub fn new(net: Network, lr: f32) -> Self {
         let n = FEATURES * L1;
         Trainer {
@@ -193,6 +199,7 @@ impl Trainer {
         (before, self.mse(samples))
     }
 
+    /// 计算当前网络在样本集上的均方误差；空样本返回 0。
     pub fn mse(&self, samples: &[Sample]) -> f32 {
         if samples.is_empty() { return 0.0; }
         let mut e = 0.0;
@@ -203,6 +210,7 @@ impl Trainer {
         e / samples.len() as f32
     }
 
+    /// 取出当前训练好的网络副本（不转移训练器状态，便于继续训练）。
     pub fn network(&self) -> Network { self.net.clone() }
 }
 
@@ -260,10 +268,12 @@ fn strip_nnue_field(json: &str) -> String {
     cur
 }
 
+/// 从权重 JSON 文本中读取 nnue 网络；没有或解析失败返回 None。
 pub fn load_nnue(text: &str) -> Option<Network> {
     Network::from_json(text)
 }
 
+/// 写文本文件并自动创建父目录；写入失败时把 IO 错误转成字符串。
 pub fn save_text(path: &str, text: &str) -> Result<(), String> {
     if let Some(p) = Path::new(path).parent() { let _ = fs::create_dir_all(p); }
     fs::write(path, text).map_err(|e| e.to_string())
@@ -273,11 +283,13 @@ pub fn save_text(path: &str, text: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// 测试辅助：用两个视角的特征索引与目标分快速构造一条样本。
     fn sample(stm: &[usize], ntm: &[usize], target: f32) -> Sample {
         Sample { stm: stm.to_vec(), ntm: ntm.to_vec(), target }
     }
 
     #[test]
+    /// 验证 SCReLU 在负区间归零、中段按二次增长、超过 QA 后饱和。
     fn screlu_shape() {
         assert_eq!(screlu(-1.0), 0.0);
         assert_eq!(screlu(QA / 2.0), (QA / 2.0) * (QA / 2.0) / QA);
@@ -285,6 +297,7 @@ mod tests {
     }
 
     #[test]
+    /// 序列化再解析后网络权重应保持一致（抽样比较，精度到 1e-3）。
     fn json_roundtrip() {
         let n = Network::random(7);
         let s = n.to_json();
@@ -296,6 +309,7 @@ mod tests {
     }
 
     #[test]
+    /// 小样本训练若干轮后均方误差必须下降，验证梯度与 Adam 更新方向正确。
     fn training_reduces_mse() {
         let net = Network::random(3);
         let samples: Vec<Sample> = (0..24)
@@ -307,6 +321,7 @@ mod tests {
     }
 
     #[test]
+    /// 合并 nnue 字段时原有的 material/pst 等线性权重字段必须保留。
     fn merge_keeps_linear_fields() {
         let lin = "{\"material\":[0,1],\"pst\":[0,1]}\n";
         let merged = merge_into_weights(lin, &Network::random(1));
@@ -316,6 +331,7 @@ mod tests {
     }
 
     #[test]
+    /// 重复合并应替换而非追加 nnue 字段，且解析出的是最新网络。
     fn merge_replaces_old_nnue() {
         let n1 = Network::random(1);
         let once = merge_into_weights("{\"material\":[0,1]}", &n1);

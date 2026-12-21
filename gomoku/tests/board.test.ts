@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { boardWinner, emptyBoard, gameOver, winnerAt } from '../src/engine.js';
 import { BLACK, WHITE, idx } from '../src/types.js';
 
+// 棋盘创建、五连判定与终局判断的单元测试
 describe('棋盘与胜负', () => {
   it('空棋盘没有胜方且未结束', () => {
     const b = emptyBoard();
@@ -11,6 +12,7 @@ describe('棋盘与胜负', () => {
   });
 
   it('四个方向都能判五连', () => {
+    // 横、竖、正斜、反斜 four 方向各摆五子，验证 winnerAt 不漏方向
     const dirs = [[0, 1], [1, 0], [1, 1], [1, -1]];
     for (const [dr, dc] of dirs) {
       const b = emptyBoard();

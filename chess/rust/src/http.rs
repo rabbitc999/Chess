@@ -10,6 +10,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 
+/// 后端共享状态：线性权重、位置表、是否训练过，以及可选的 NNUE 网络。
 pub struct Backend {
     pub weights: crate::eval::Weights,
     pub pst: [[f64; 90]; 8],
@@ -18,6 +19,7 @@ pub struct Backend {
 }
 
 impl Backend {
+    /// 从权重文件加载模型；文件缺失或格式不合法时回退到默认启发式权重。
     pub fn load(weight_path: &str) -> Self {
         let text = std::fs::read_to_string(weight_path).unwrap_or_default();
         let nnue = nnue_from_json(&text);
@@ -29,6 +31,8 @@ impl Backend {
         Backend { weights, pst: build_pst(), trained, nnue }
     }
 
+    /// 解析 FEN 后跑一次 5 层、4 秒上限的搜索，返回含走法与统计的 JSON 字符串。
+    /// 种子取自系统时间，但当前搜索不使用随机性；无合法走法时返回错误。
     fn best_move(&self, fen: &str) -> Result<String, String> {
         let (mut board, side) = from_fen(fen)?;
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -46,6 +50,7 @@ impl Backend {
     }
 }
 
+/// 从 JSON 请求体中读取指定键的字符串值；处理 `\"` 转义，遇到结束引号即返回。
 fn json_string(body: &str, key: &str) -> Option<String> {
     let needle = format!("\"{}\"", key);
     let pos = body.find(&needle)?;
@@ -64,6 +69,7 @@ fn json_string(body: &str, key: &str) -> Option<String> {
     None
 }
 
+/// 从 JSON 请求体中读取指定键的无符号整数；只收集连续数字，解析失败返回 None。
 fn json_u64(body: &str, key: &str) -> Option<u64> {
     let needle = format!("\"{}\"", key);
     let pos = body.find(&needle)?;
@@ -74,6 +80,8 @@ fn json_u64(body: &str, key: &str) -> Option<u64> {
     text.parse().ok()
 }
 
+/// 写 HTTP/1.1 响应：JSON 类型 + Content-Length。
+/// CORS 三件套允许浏览器从静态页面直接跨域访问本机服务；Connection: close 简化连接管理。
 fn reply(stream: &mut TcpStream, status: &str, body: &str) {
     let headers = format!(
         "HTTP/1.1 {}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nConnection: close\r\n\r\n",
@@ -83,6 +91,8 @@ fn reply(stream: &mut TcpStream, status: &str, body: &str) {
     let _ = stream.flush();
 }
 
+/// 处理单个连接：按行读请求头取 Content-Length，再读 JSON 请求体（上限 1 MiB）。
+/// 路由：OPTIONS 预检、GET /health 健康检查、POST /move 求着、POST /train 触发强化学习，其余 404。
 fn handle(stream: &mut TcpStream, backend: &Arc<Backend>) {
     let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
     let mut request_line = String::new();
@@ -131,8 +141,10 @@ fn handle(stream: &mut TcpStream, backend: &Arc<Backend>) {
     reply(stream, "404 Not Found", "{\"error\":\"unknown endpoint\"}");
 }
 
+/// 把错误文案里的反斜杠与双引号转义，避免拼进 JSON 字符串时破坏格式。
 fn escape(s: &str) -> String { s.replace('\\', "\\\\").replace('"', "\\\"") }
 
+/// 绑定 127.0.0.1 并逐连接处理请求；只监听回环地址，不对外网暴露训练/求着接口。
 pub fn serve(port: u16, backend: Arc<Backend>) {
     let listener = TcpListener::bind(("127.0.0.1", port))
         .unwrap_or_else(|e| panic!("端口 {} 绑定失败: {}", port, e));

@@ -1,11 +1,15 @@
 use crate::engine::{in_check, kings_facing};
 use crate::types::*;
 
+/// 车/炮/将的四个正交方向（上、下、左、右的行列增量）。
 const ORTHO: [(i32, i32); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
 
+/// 生成伪合法走法（未过滤自将）：滑行子遇空格继续、遇敌子可吃并停、遇己子停；
+/// 炮必须先越过一个炮架才能吃子，马/象分别检查蹩腿与塞象眼。
 pub fn pseudo_moves(board: &Board, color: u8) -> Vec<Move> {
     let mut moves: Vec<Move> = Vec::with_capacity(48);
     let forward = if color == RED { -1 } else { 1 };
+    // 收集落点：空格或敌子记录走法（capture 直接取目标格），己子忽略；越界索引直接丢弃
     let push = |moves: &mut Vec<Move>, board: &Board, from: usize, to: usize| {
         if to >= 90 { return; } // 防御性边界检查
         let target = board[to];
@@ -107,6 +111,7 @@ pub fn pseudo_moves(board: &Board, color: u8) -> Vec<Move> {
     moves
 }
 
+/// 合法走法：逐个试走伪合法着法，走后己方未被将才保留；棋盘在返回前恢复原状。
 pub fn legal_moves(board: &mut Board, color: u8) -> Vec<Move> {
     let mut result = Vec::new();
     for m in pseudo_moves(board, color) {
@@ -118,9 +123,12 @@ pub fn legal_moves(board: &mut Board, color: u8) -> Vec<Move> {
     result
 }
 
+/// 转发到 engine::do_move，保持本模块的试走逻辑成对调用。
 fn do_move_fn(board: &mut Board, m: Move) -> u8 { crate::engine::do_move(board, m) }
+/// 转发到 engine::undo_move，用 do_move_fn 返回的被吃子复原棋盘。
 fn undo_move_fn(board: &mut Board, m: Move, c: u8) { crate::engine::undo_move(board, m, c) }
 
+/// 是否存在合法走法：找到第一个即提前返回，用于终局判定，避免构造完整列表。
 pub fn has_legal_move(board: &mut Board, color: u8) -> bool {
     for m in pseudo_moves(board, color) {
         let c = do_move_fn(board, m);
@@ -131,9 +139,11 @@ pub fn has_legal_move(board: &mut Board, color: u8) -> bool {
     false
 }
 
+/// 终局判定结果：是否结束、胜方（None 表示和棋）与原因字符串。
 pub struct GameStatus { pub over: bool, pub winner: Option<u8>, pub reason: &'static str }
 
-/// 中国象棋：困毙同样判负
+/// 中国象棋：困毙同样判负。无合法走法时按是否被将区分 checkmate/stalemate；
+/// 连续 120 个半回合（60 回合）未吃子判自然限着和棋。
 pub fn game_status(board: &mut Board, side: u8, halfmove: u32) -> GameStatus {
     if has_legal_move(board, side) {
         if halfmove >= 120 { return GameStatus { over: true, winner: None, reason: "draw" }; }

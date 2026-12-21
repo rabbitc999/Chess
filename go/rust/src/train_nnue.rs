@@ -12,34 +12,56 @@ use crate::eval::Rng;
 const WIN_TARGET: f32 = 8.0;
 const MAX_PLIES: usize = 100;
 
+/// NNUE 训练配置
 pub struct TrainConfig {
+    /// 自对弈采样局数
     pub games: u32,
+    /// 随机种子
     pub seed: u64,
+    /// 权重输出路径
     pub out: String,
+    /// 热启动权重路径，为空则从随机网络开始
     pub init_from: String,
 }
 impl Default for TrainConfig {
+    /// 默认采样 200 局，输出到 models/rl-weights.json
     fn default() -> Self {
         TrainConfig { games: 200, seed: 20261218,
             out: "models/rl-weights.json".into(), init_from: String::new() }
     }
 }
 
+/// 训练完成后的统计报告
 #[derive(Clone, Debug)]
 pub struct TrainReport {
+    /// 采样局数
     pub games: u32,
+    /// 对称增强后的样本数
     pub samples: usize,
+    /// 训练前均方误差
     pub mse_before: f32,
+    /// 训练后均方误差
     pub mse_after: f32,
+    /// 权重输出路径
     pub out: String,
 }
 
+/// 把数子领先目数归一化到网络输出尺度，并限制在 [-12, 12] 防止极端局面主导训练。
+/// # Arguments
+/// * `board` - 待评估棋盘
 #[inline]
 fn target_black(board: &[i32]) -> f32 {
     (board_score_black(board) / 12.0).clamp(-12.0, 12.0)
 }
 
-/// 采样一局，记录每个落子后局面的目标分
+/// 采样一局，记录每个落子后局面的目标分。
+/// 目标先用数子领先自举，终局再按胜负锚定到 ±WIN_TARGET，越接近终局胜负信号权重越大。
+/// 这样既学到局面优劣，也学到胜负的实际尺度。
+/// # Arguments
+/// * `board` - 起始棋盘
+/// * `w` - 采样策略使用的线性权重
+/// * `rng` - 随机数发生器
+/// * `samples` - 采样结果追加到该向量
 fn sample_game(board: &[i32], w: &Weights, rng: &mut Rng, samples: &mut Vec<Sample>) {
     let mut board = board.to_vec();
     let mut side = BLACK;
@@ -83,6 +105,9 @@ fn sample_game(board: &[i32], w: &Weights, rng: &mut Rng, samples: &mut Vec<Samp
     }
 }
 
+/// 一次性训练：采样全部对局后做对称增强，再统一 Adam 训练，最后合并写回权重文件。
+/// # Arguments
+/// * `cfg` - 训练配置
 pub fn train(cfg: &TrainConfig) -> TrainReport {
     let net = if cfg.init_from.is_empty() {
         Network::random(cfg.seed)
@@ -101,7 +126,8 @@ pub fn train(cfg: &TrainConfig) -> TrainReport {
     }
     println!("[NNUE] 共 {} 个训练局面", samples.len());
 
-    // 对称增强：V_black = -V_white
+    // 对称增强：交换双视角并取负目标，等价于 V_black = -V_white
+    // 既翻倍样本量，也强制网络满足颜色对称性
     let mut augmented = samples.clone();
     for s in &samples {
         augmented.push(Sample { stm: s.ntm.clone(), ntm: s.stm.clone(), target: -s.target });
@@ -124,6 +150,11 @@ pub fn train(cfg: &TrainConfig) -> TrainReport {
 
 /// 流式训练：分批采样自对弈局面，逐批做增量 Adam 更新，定期把当前网络存档。
 /// 内存占用只与单批大小有关，可支撑 20 万局级别的长训练。
+/// # Arguments
+/// * `cfg` - 训练配置
+/// * `chunk_games` - 每批采样局数
+/// * `epochs` - 每批训练轮数
+/// * `ckpt_every` - 每隔多少局写一次存档
 pub fn train_stream(cfg: &TrainConfig, chunk_games: u32, epochs: usize, ckpt_every: u32) -> TrainReport {
     let net = if cfg.init_from.is_empty() {
         Network::random(cfg.seed)
@@ -177,6 +208,7 @@ pub fn train_stream(cfg: &TrainConfig, chunk_games: u32, epochs: usize, ckpt_eve
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 极短训练也应产出样本数非零、误差不上升的有效报告
     #[test]
     fn training_produces_valid_nnue() {
         let cfg = TrainConfig { games: 3, seed: 7, out: String::new(), init_from: String::new() };
@@ -186,6 +218,7 @@ mod tests {
         assert!(rep.mse_after <= rep.mse_before);
     }
 
+    /// 黑子占优的局面目标分应为正，验证数子到网络输出的符号约定
     #[test]
     fn target_sign_is_consistent() {
         let mut b = empty_board();

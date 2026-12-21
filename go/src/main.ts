@@ -31,7 +31,9 @@ let fastForwarding = false;
 let marking = false;
 let engine: 'rust' | 'ts' = 'ts';
 
+/** AI 自动落子间隔的中文描述 */
 const stepLabel = () => (autoIntervalMs === 500 ? '半秒' : '1 秒');
+/** 列号转画布像素 x 坐标 */
 const px = (c: number) => PAD + c * STEP;
 
 // AI 对战手数统计：不设上限，仅累计并展示
@@ -39,12 +41,20 @@ let finishedGames = 0;
 let totalMoves = 0;
 let minMoves = Infinity;
 let maxMoves = 0;
+/**
+ * 刷新 AI 对战的手数统计面板；尚未有结束对局时显示占位文案。
+ * 统计只累计不设上限，便于长期观察引擎表现。
+ */
 function renderStats(): void {
   if (!statsBody) return;
   if (finishedGames === 0) { statsBody.textContent = '尚无结束的对局'; return; }
   statsBody.innerHTML = `已结束 <b>${finishedGames}</b> 局 · 平均 <b>${(totalMoves / finishedGames).toFixed(1)}</b> 手`
     + ` · 最短 <b>${minMoves}</b> · 最长 <b>${maxMoves}</b>`;
 }
+/**
+ * 记录一局 AI 对战的结束信息，更新局数、平均/最短/最长手数。
+ * @param moves 本局总手数，取历史长度
+ */
 function recordFinishedGame(moves: number): void {
   finishedGames++;
   totalMoves += moves;
@@ -53,17 +63,34 @@ function recordFinishedGame(moves: number): void {
   renderStats();
 }
 
+/**
+ * 显示短暂提示条，1.6 秒后自动淡出，避免打断棋局操作。
+ * @param msg 提示文案
+ */
 function showToast(msg: string): void {
   toast.textContent = msg;
   toast.classList.add('show');
   window.setTimeout(() => toast.classList.remove('show'), 1600);
 }
 
+/**
+ * 更新状态栏文字与圆点样式，wait/over 分别对应思考中与终局。
+ * @param text 状态文案
+ * @param kind 状态类别，默认普通
+ */
 function setStatus(text: string, kind: '' | 'wait' | 'over' = ''): void {
   statusText.textContent = text;
   statusBox.querySelector('.dot')!.className = `dot ${kind}`;
 }
 
+/**
+ * 在画布上画一颗棋子：渐变模拟立体感，死子叠加红色叉号以便结算前辨认。
+ * @param x 中心像素 x
+ * @param y 中心像素 y
+ * @param color 棋子颜色
+ * @param radius 半径
+ * @param dead 是否已被标记为死子
+ */
 function drawStone(x: number, y: number, color: Color, radius: number, dead: boolean): void {
   const grad = ctx.createRadialGradient(x - radius * 0.35, y - radius * 0.35, radius * 0.1, x, y, radius);
   if (color === BLACK) {
@@ -90,6 +117,10 @@ function drawStone(x: number, y: number, color: Color, radius: number, dead: boo
   }
 }
 
+/**
+ * 重绘整块棋盘：木纹背景、19 路网格、星位、棋子、最后一手与提示标记。
+ * 同时刷新提子数、引擎标签和死子标记按钮状态；任何状态变更后都应调用。
+ */
 function render(): void {
   const size = canvas.width;
   const bg = ctx.createLinearGradient(0, 0, size, size);
@@ -142,22 +173,29 @@ function render(): void {
   canvas.style.cursor = marking ? 'crosshair' : 'pointer';
 }
 
+/** 按当前模式切换「人机对战 / AI 对战」专属按钮的显示，并刷新统计面板 */
 function updateModeUI(): void {
   document.querySelectorAll<HTMLElement>('.human-only').forEach(el => el.classList.toggle('hidden', mode === 'ai'));
   document.querySelectorAll<HTMLElement>('.ai-only').forEach(el => el.classList.toggle('hidden', mode !== 'ai'));
   if (mode === 'ai') renderStats();
 }
 
+/** 停止自动落子定时器，并清除自动对战标志 */
 function stopAuto(): void {
   if (autoTimer !== undefined) { clearTimeout(autoTimer); autoTimer = undefined; }
   autoPlaying = false;
 }
 
+/**
+ * 安排下一次 AI 自动落子。只在 AI 对战模式、未终局且没有待执行定时器时生效。
+ * 用 setTimeout 而非 setInterval，便于在思考耗时变化时自然衔接。
+ */
 function scheduleAuto(): void {
   if (mode !== 'ai' || !autoPlaying || session.over || autoTimer !== undefined) return;
   autoTimer = window.setTimeout(() => { autoTimer = undefined; void aiTurn(); }, autoIntervalMs);
 }
 
+/** 终局收尾：停止自动落子、记录统计、展示胜负结果并进入死子标记阶段 */
 function finishGame(): void {
   stopAuto();
   marking = false;
@@ -168,6 +206,11 @@ function finishGame(): void {
   render();
 }
 
+/**
+ * 执行一次 AI 回合：先判断是否可以接受虚着终局，再调用选点接口并落子。
+ * gameId 用于作废「新开一局」后仍在途的旧回合，避免旧结果落到新棋盘上。
+ * 若引擎给出的着法非法则退化为虚着，保证流程不中断。
+ */
 async function aiTurn(): Promise<void> {
   if (session.over || thinking) return;
   const myGame = gameId;
@@ -176,6 +219,7 @@ async function aiTurn(): Promise<void> {
   setStatus(mode === 'ai' ? `${mover === BLACK ? '黑棋' : '白棋'} AI 正在思考…` : 'AI 正在思考…', 'wait');
   await new Promise(res => setTimeout(res, mode === 'ai' ? 40 : 120));
   try {
+    // 等待选点期间可能已开新局，旧结果必须丢弃
     if (myGame !== gameId) return;
     if (session.shouldAiPass()) {
       const err = session.play(PASS);
@@ -191,6 +235,7 @@ async function aiTurn(): Promise<void> {
     if (myGame !== gameId) return;
     engine = result.engine;
     let err = session.play(result.pos);
+    // 引擎偶尔会给出非法点（如忽略劫争），退化为虚着而不是卡住回合
     if (err && result.pos !== PASS) err = session.play(PASS);
     if (err) { showToast(err); return; }
     hintPos = -1;
@@ -211,6 +256,10 @@ async function aiTurn(): Promise<void> {
   }
 }
 
+/**
+ * 开新局：递增 gameId 使在途的 AI 请求失效，重置会话并按模式安排先手。
+ * @param message 开局时弹出的提示文案
+ */
 function resetGame(message: string): void {
   gameId++;
   stopAuto();
@@ -237,12 +286,14 @@ function resetGame(message: string): void {
 }
 
 canvas.addEventListener('click', ev => {
+  // CSS 可能缩放画布，先把鼠标坐标换算回画布内部像素再定位最近交叉点
   const rect = canvas.getBoundingClientRect();
   const x = (ev.clientX - rect.left) * canvas.width / rect.width;
   const y = (ev.clientY - rect.top) * canvas.height / rect.height;
   const c = Math.round((x - PAD) / STEP);
   const r = Math.round((y - PAD) / STEP);
   if (r < 0 || r >= 19 || c < 0 || c >= 19) return;
+  // 距离最近交叉点太远视为点空白处，避免误落子
   if (Math.abs(x - px(c)) > STEP * 0.6 || Math.abs(y - px(r)) > STEP * 0.6) return;
   const pos = r * 19 + c;
 
@@ -344,6 +395,10 @@ markDeadBtn.addEventListener('click', () => {
   showToast(marking ? '点击棋子标记为死子（再点取消）' : '已结束死子标记');
 });
 
+/**
+ * 快速推演至终局：在 AI 对战模式下连续自行走完剩余对局，每步让出事件循环以刷新界面。
+ * 用 400 步硬上限兜底，防止异常局面导致死循环。
+ */
 async function fastForwardToEnd(): Promise<void> {
   if (mode !== 'ai' || fastForwarding) return;
   if (session.over) resetGame('新棋局推演中');

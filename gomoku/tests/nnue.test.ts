@@ -3,8 +3,10 @@ import { evaluateNnue, parseNnue, FEATURES, L1 } from '../src/nnue';
 import { trainedNnue } from '../src/ai';
 import { BLACK, WHITE, idx, CELLS, EMPTY } from '../src/types';
 
+/** 构造一个全空棋盘（测试辅助函数） */
 const emptyBoard = () => new Uint8Array(CELLS).fill(EMPTY);
 
+// NNUE 权重解析与评估符号一致性的单元测试
 describe('五子棋 NNUE 评估网络', () => {
   it('解析打包权重中的 nnue 字段', () => {
     const net = trainedNnue();

@@ -15,6 +15,7 @@ const BACKEND_PORT = 18082;
 const NO_RUST = process.argv.includes('--no-rust');
 const NO_OPEN = process.argv.includes('--no-open');
 
+// 静态服务器的扩展名 -> MIME 映射，保证浏览器正确解析 HTML/JS/JSON 等资源
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -26,8 +27,16 @@ const MIME = {
   '.ico': 'image/x-icon',
 };
 
+/** 统一日志前缀，便于在终端区分五子棋自身的输出 */
 const log = (...a) => console.log('[五子棋]', ...a);
 
+/**
+ * 同步执行一条命令（继承 stdio），Windows 下走 shell。
+ * @param cmd 可执行命令
+ * @param args 参数数组
+ * @param opts 额外 spawnSync 选项
+ * @returns 命令是否成功退出（status === 0）
+ */
 function run(cmd, args, opts = {}) {
   const r = spawnSync(cmd, args, {
     cwd: ROOT,
@@ -38,6 +47,10 @@ function run(cmd, args, opts = {}) {
   return r.status === 0;
 }
 
+/**
+ * 确保前端产物 dist/app.js 存在，缺失则调用 npm run build 构建。
+ * @returns 前端是否就绪
+ */
 async function ensureFrontend() {
   try {
     await stat(path.join(ROOT, 'dist', 'app.js'));
@@ -49,6 +62,11 @@ async function ensureFrontend() {
   }
 }
 
+/**
+ * 启动 Rust 后端：二进制缺失时先 cargo 编译，再 spawn serve 子进程并轮询 /health。
+ * --no-rust 时跳过；启动超时则返回子进程对象，前端会自动回退内置引擎。
+ * @returns 后端子进程；未启动返回 null
+ */
 async function startBackend() {
   if (NO_RUST) { log('已指定 --no-rust，跳过后端（使用浏览器内置引擎）'); return null; }
   const exe = path.join(ROOT, 'rust', 'target', 'release',
@@ -82,14 +100,25 @@ async function startBackend() {
   return child;
 }
 
+/**
+ * 探测后端健康接口，600ms 超时；网络异常视为不可用。
+ * @param url 健康检查地址
+ * @returns 后端是否返回成功响应
+ */
 async function healthOk(url) {
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(600) });
     return res.ok;
   } catch { return false; }
 }
+/** 返回一个在 ms 毫秒后 resolve 的 Promise，用于轮询间隔等待 */
 const delay = ms => new Promise(r => setTimeout(r, ms));
 
+/**
+ * 启动静态文件服务器托管前端页面，并做路径穿越防护（拒绝 ROOT 之外的文件）。
+ * 监听失败（如端口占用）会打印提示并退出。
+ * @returns http.Server 实例
+ */
 function startStaticServer() {
   const server = http.createServer(async (req, res) => {
     try {
@@ -122,6 +151,11 @@ function startStaticServer() {
   return server;
 }
 
+/**
+ * 按平台调用系统命令打开浏览器（Windows start / macOS open / Linux xdg-open）。
+ * 以 detached 方式启动并 unref，避免阻塞主进程退出。
+ * @param url 要打开的页面地址
+ */
 function openBrowser(url) {
   const p = process.platform;
   let cmd, args;
@@ -135,6 +169,10 @@ function openBrowser(url) {
 
 let backend = null;
 let server = null;
+/**
+ * 优雅退出：先关闭后端子进程与静态服务器，300ms 后强制退出进程。
+ * 绑定到 SIGINT/SIGTERM，保证 Ctrl+C 时一并关掉后端。
+ */
 function shutdown() {
   log('正在停止...');
   if (backend && !backend.killed) backend.kill();

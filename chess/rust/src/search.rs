@@ -7,9 +7,12 @@ use std::collections::HashMap;
 
 pub const MATE: i32 = 100_000;
 
+/// xorshift 伪随机数发生器：状态仅 64 位，供 Zobrist 键与采样使用。
 pub struct Rng { s: u64 }
 impl Rng {
+    /// 用给定种子创建随机数发生器；相同种子产生相同序列。
     pub fn new(seed: u64) -> Self { Rng { s: seed } }
+    /// 推进一次状态并返回 64 位随机数。
     pub fn next(&mut self) -> u64 {
         self.s ^= self.s << 13;
         self.s ^= self.s >> 7;
@@ -18,6 +21,7 @@ impl Rng {
     }
 }
 
+/// 用固定种子生成 Zobrist 键表：每个（格号, 棋子编码）一个随机 64 位数。
 fn zobrist() -> [[u64; 16]; 90] {
     let mut r = Rng::new(0xC0FFEE_1234_5678);
     let mut t = [[0u64; 16]; 90];
@@ -25,6 +29,8 @@ fn zobrist() -> [[u64; 16]; 90] {
     t
 }
 
+/// 局面哈希：非空棋子按格号旋转后异或 Zobrist 值，再混入走方键；
+/// 旋转与额外常数让相邻格的键差异充分扩散，减少置换表冲突。
 pub fn hash_board(board: &Board, side: u8, z: &[[u64; 16]; 90]) -> u64 {
     let mut h = 0x9E3779B97F4A7C15u64;
     for sq in 0..90 {
@@ -38,15 +44,20 @@ pub fn hash_board(board: &Board, side: u8, z: &[[u64; 16]; 90]) -> u64 {
     h
 }
 
+/// 置换表条目：搜索深度、分数、边界类型与该节点最佳走法（用作排序提示）。
 #[derive(Clone, Copy)]
 struct Entry { depth: i32, score: i32, flag: u8, best: Option<Move> }
+/// 边界类型：精确分 / 下界（beta 截断）/ 上界（alpha 截断）。
 const EXACT: u8 = 0;
 const LOWER: u8 = 1;
 const UPPER: u8 = 2;
 
+/// 走法排序用的子力价值，索引即棋子类型；兵=10、车=90，便于 MVV 优先吃大子。
 const PIECE_VALUE: [i32; 8] = [0, 1000, 20, 20, 45, 90, 45, 10];
+/// 吃子走法的排序分数：被吃子价值 ×10；不吃子为 0，排在所有吃子之后。
 fn order_score(m: Move) -> i32 { if m.capture == EMPTY { 0 } else { PIECE_VALUE[type_of(m.capture) as usize] * 10 } }
 
+/// alpha-beta 搜索引擎：持有权重/位置表引用、Zobrist 表与置换表，原地做/撤销走法。
 pub struct Engine<'a> {
     pub weights: &'a Weights,
     pub pst: &'a [[f64; 90]; 8],
@@ -59,23 +70,28 @@ pub struct Engine<'a> {
     pub nnue: Option<&'a Network>,
 }
 
+/// 搜索返回值：最佳走法、分数、完成深度与访问节点数。
 pub struct SearchResult { pub mv: Move, pub score: i32, pub depth: i32, pub nodes: u64 }
 
 impl<'a> Engine<'a> {
+    /// 创建引擎：生成 Zobrist 表并预分配置换表；时限默认为 0（不限时）。
     pub fn new(weights: &'a Weights, pst: &'a [[f64; 90]; 8]) -> Self {
         Engine { weights, pst, z: zobrist(), tt: HashMap::with_capacity(200_000), nodes: 0,
             deadline: std::time::Instant::now(), time_limit_ms: 0, nnue: None }
     }
 
-    /// 装载 NNUE 网络，评估将切换到神经网络
+    /// 装载 NNUE 网络，评估将从线性权重切换到神经网络。
     pub fn set_nnue(&mut self, net: &'a Network) { self.nnue = Some(net); }
 
+    /// 设置从调用时刻起 ms 毫秒的截止时间；0 表示不限时。
     pub fn set_time_limit(&mut self, ms: u64) {
         self.time_limit_ms = ms;
         self.deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
     }
 
+    /// 是否已超过思考时限；未设置时限时恒为 false。
     fn time_up(&self) -> bool { self.time_limit_ms > 0 && std::time::Instant::now() >= self.deadline }
+    /// 局面评估：优先 NNUE（若已装载），否则用线性评估；统一返回走方视角 centipawn。
     fn eval(&self, b: &Board, side: u8) -> i32 {
         match self.nnue {
             Some(net) => crate::eval::evaluate_nnue_cp(b, side, net),
@@ -83,6 +99,8 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// 静态搜索：只延伸吃子着法，消除深度截断处的水平线效应；qdepth 限制吃子链长度。
+    /// stand-pat 超过 beta 直接截断，否则更新 alpha 后继续搜索吃子。
     fn quiesce(&mut self, b: &mut Board, side: u8, mut alpha: i32, beta: i32, qdepth: i32) -> i32 {
         self.nodes += 1;
         let stand = self.eval(b, side);
@@ -102,11 +120,15 @@ impl<'a> Engine<'a> {
         alpha
     }
 
+    /// 负极大主搜索：置换表边界判断 + alpha-beta 剪枝 + 提示着法/MVV 排序。
+    /// 换手时对子节点分数取负，无合法走法返回 -MATE+ply（越早被杀分越低）。
     fn negamax(&mut self, b: &mut Board, side: u8, depth: i32, mut alpha: i32, beta: i32, ply: i32) -> i32 {
         self.nodes += 1;
         if self.time_up() { return self.eval(b, side); }
         let key = hash_board(b, side, &self.z);
         let hit = self.tt.get(&key).copied();
+        // 缓存条目足够深时按边界类型判断能否直接返回：精确值必然可用，
+        // 下界超过 beta 或上界低于 alpha 则说明当前窗口内结果已确定
         if let Some(e) = hit {
             if e.depth >= depth {
                 if e.flag == EXACT { return e.score; }
@@ -118,6 +140,7 @@ impl<'a> Engine<'a> {
         if moves.is_empty() { return -MATE + ply; }
         if depth <= 0 { return self.quiesce(b, side, alpha, beta, 3); }
 
+        // 提示着法给极大排序加权，再叠加 MVV；好着法先搜能显著提高剪枝率
         let preferred = hit.and_then(|e| e.best);
         moves.sort_by(|a, b| {
             let pa = preferred.map_or(0, |p| if p == *a { 1_000_000 } else { 0 });
@@ -170,6 +193,7 @@ impl<'a> Engine<'a> {
     }
 }
 
+/// 以种子构造随机数发生器，供训练采样与模拟对局使用。
 pub fn make_rng(seed: u64) -> Rng { Rng::new(seed) }
 
 /// AI 对战模拟统计：双方统一用最强搜索（3 层、无噪声、无节奏限制），对局自然结束。
@@ -186,6 +210,8 @@ pub struct SimulateStats {
     pub draws: usize,
 }
 
+/// 模拟 AI 自我对局的便捷入口，直接委托给带死循环安全阀的版本。
+/// 双方统一使用最强搜索（3 层、无噪声、无节奏限制），统计手数与胜负分布。
 pub fn simulate_ai_games(
     weights: &Weights,
     pst: &[[f64; 90]; 8],

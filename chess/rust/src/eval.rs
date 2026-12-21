@@ -1,12 +1,16 @@
 use crate::types::*;
 use crate::nnue::{self, Network, FEATURES};
 
+/// 线性评估器的可学习参数；索引 1~7 对应帅/仕/相/马/车/炮/兵，0 号留空。
 #[derive(Clone, Debug)]
 pub struct Weights {
+    /// 子力价值权重（兵=1 为基准）
     pub material: [f64; 8],
+    /// 对应类型的位置奖励缩放系数
     pub pst: [f64; 8],
 }
 
+/// 启发式初始权重：车最重、马炮次之、兵最低，位置项统一为 1。
 pub fn default_weights() -> Weights {
     Weights {
         material: [0.0, 100.0, 2.0, 2.0, 4.5, 9.0, 4.5, 1.0],
@@ -14,7 +18,8 @@ pub fn default_weights() -> Weights {
     }
 }
 
-/// 红方视角位置表，黑方使用镜像行 (9-row)
+/// 红方视角位置表，黑方使用镜像行 (9-row)。
+/// 形状编码中心控制、前压、炮的架位与兵过河奖励，幅度在学习时由 pst 权重缩放。
 pub fn build_pst() -> [[f64; 90]; 8] {
     let mut t = [[0.0f64; 90]; 8];
     for row in 0..10 {
@@ -31,6 +36,8 @@ pub fn build_pst() -> [[f64; 90]; 8] {
     t
 }
 
+/// 提取 14 维红方视角特征：0~6 为各类型子力差/16，7~13 为位置差/100。
+/// 红子取正、黑子取负并将行镜像到红方坐标，开局对称时特征全为 0。
 pub fn extract_features(board: &Board, pst: &[[f64; 90]; 8]) -> [f64; 14] {
     let mut f = [0.0f64; 14];
     for sq in 0..90 {
@@ -47,6 +54,7 @@ pub fn extract_features(board: &Board, pst: &[[f64; 90]; 8]) -> [f64; 14] {
     f
 }
 
+/// 红方视角的局面分（兵=1 量级）：子力与位置特征分别乘对应权重后求和。
 pub fn evaluate_red(board: &Board, w: &Weights, pst: &[[f64; 90]; 8]) -> f64 {
     let f = extract_features(board, pst);
     let mut v = 0.0;
@@ -56,16 +64,20 @@ pub fn evaluate_red(board: &Board, w: &Weights, pst: &[[f64; 90]; 8]) -> f64 {
     v
 }
 
+/// 指定方视角的搜索分数：红方分 ×1000 转 centipawn，黑方取负，
+/// 使搜索始终比较「轮到走棋方越大越好」。
 pub fn evaluate_for_side(board: &Board, w: &Weights, pst: &[[f64; 90]; 8], side: u8) -> i32 {
     let v = evaluate_red(board, w, pst);
     ((if side == RED { v } else { -v }) * 1000.0).round() as i32
 }
 
+/// 训练后裁剪权重：子力 [-20,200]、位置 [-10,10]，防止异常更新污染评估。
 pub fn clamp_weights(w: &mut Weights) {
     for x in w.material.iter_mut() { *x = x.clamp(-20.0, 200.0); }
     for x in w.pst.iter_mut() { *x = x.clamp(-10.0, 10.0); }
 }
 
+/// 把线性权重与训练元信息序列化成前端可解析的 JSON；数组保留 4 位小数。
 pub fn weights_to_json(w: &Weights, games: u32, win_rate: f64) -> String {
     let arr = |a: &[f64; 8]| -> String {
         a.iter().map(|x| format!("{:.4}", x)).collect::<Vec<_>>().join(",")
@@ -126,6 +138,8 @@ pub fn weights_from_json(text: &str) -> Option<Weights> {
     Some(w)
 }
 
+/// 轻量 JSON 解析：定位 `"key"` 后紧跟的第一个 `[...]`，把其中可解析的浮点数收集成数组。
+/// 不构建完整 JSON 树，仅供本项目自己生成的权重文件使用。
 pub fn json_number_array(key: &str, text: &str) -> Option<Vec<f64>> {
     let pos = text.find(&format!("\"{}\"", key))?;
     let start = pos + text[pos..].find('[')? + 1;

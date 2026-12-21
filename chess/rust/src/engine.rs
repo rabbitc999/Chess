@@ -1,5 +1,6 @@
 use crate::types::*;
 
+/// 构造初始棋盘：黑方底线在 row 0、红方在 row 9，黑子编码为类型 + 8。
 pub fn initial_board() -> Board {
     let mut b = [EMPTY; 90];
     let back = [ROOK, HORSE, ELEPHANT, ADVISOR, KING, ADVISOR, ELEPHANT, HORSE, ROOK];
@@ -18,11 +19,14 @@ pub fn initial_board() -> Board {
     b
 }
 
+/// FEN 字母到棋子类型的映射；未知字母返回 None，由调用方报「非法 FEN 字符」。
 fn letter_to_type(ch: char) -> Option<u8> {
     Some(match ch { 'K' => KING, 'A' => ADVISOR, 'B' => ELEPHANT, 'N' => HORSE,
         'R' => ROOK, 'C' => CANNON, 'P' => SOLDIER, _ => return None })
 }
 
+/// 解析 FEN：10 行棋子分布，大写红/小写黑，数字表示连续空格，末尾 w/b 为走方。
+/// 行列越界或未知字母都返回错误字符串，避免静默产生非法棋盘。
 pub fn from_fen(fen: &str) -> Result<(Board, u8), String> {
     let parts: Vec<&str> = fen.trim().split_whitespace().collect();
     if parts.is_empty() { return Err("空 FEN".into()); }
@@ -44,6 +48,8 @@ pub fn from_fen(fen: &str) -> Result<(Board, u8), String> {
     Ok((board, side))
 }
 
+/// 导出 FEN，与 from_fen 可逆；也是 HTTP /move 接口的请求格式。
+/// 连续空格压缩为数字，红子用大写字母、黑子小写。
 pub fn to_fen(board: &Board, side: u8) -> String {
     const LETTERS: [char; 7] = ['K', 'A', 'B', 'N', 'R', 'C', 'P'];
     let mut rows = Vec::new();
@@ -63,11 +69,13 @@ pub fn to_fen(board: &Board, side: u8) -> String {
     format!("{} {}", rows.join("/"), if side == RED { "w" } else { "b" })
 }
 
+/// 查找将帅所在格；将/帅类型为 1，红 1、黑 9。被吃掉时返回 None。
 pub fn find_king(board: &Board, color: u8) -> Option<usize> {
     let king = make_piece(color, KING);
     board.iter().position(|&p| p == king)
 }
 
+/// 将帅同列且中间无子视为照面：按规则双方都被将。列号相同后用 `step_by(9)` 沿列扫描。
 pub fn kings_facing(board: &Board) -> bool {
     let (Some(red), Some(black)) = (find_king(board, RED), find_king(board, BLACK)) else { return false };
     if red % 9 != black % 9 { return false; }
@@ -76,6 +84,7 @@ pub fn kings_facing(board: &Board) -> bool {
     true
 }
 
+/// 就地落子并返回被吃子；搜索中高频调用，不复制棋盘，靠 undo_move 复原。
 pub fn do_move(board: &mut Board, m: Move) -> u8 {
     let captured = board[m.to as usize];
     board[m.to as usize] = board[m.from as usize];
@@ -83,12 +92,15 @@ pub fn do_move(board: &mut Board, m: Move) -> u8 {
     captured
 }
 
+/// 撤销 do_move：起点放回落下的棋子，终点放回被吃子（可能是 EMPTY）。
 pub fn undo_move(board: &mut Board, m: Move, captured: u8) {
     board[m.from as usize] = board[m.to as usize];
     board[m.to as usize] = captured;
 }
 
-/// by 方是否攻击 target 格；用于将军判定
+/// by 方是否攻击 target 格；用于将军判定，比生成全部走法更快。
+/// 从目标格反向扫描：直线先遇车/将，隔一子后才可能是炮；马查蹩腿、兵查过河、
+/// 士/象/帅只做贴身或田字中心检查，最后用 `kings_facing` 处理飞将。
 pub fn is_square_attacked(board: &Board, target: usize, by: u8) -> bool {
     let (tr, tc) = (row_of(target), col_of(target));
     let rook = make_piece(by, ROOK);
@@ -147,6 +159,7 @@ pub fn is_square_attacked(board: &Board, target: usize, by: u8) -> bool {
     false
 }
 
+/// 该方是否被将：将帅不存在或照面直接判将，否则检查对方是否攻击将帅格。
 pub fn in_check(board: &Board, color: u8) -> bool {
     match find_king(board, color) {
         None => true,

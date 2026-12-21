@@ -7,12 +7,15 @@ use xiangqi_backend::search::{Engine, MATE};
 use xiangqi_backend::types::*;
 use xiangqi_backend::engine::{from_fen, initial_board, to_fen};
 
+/// 读取命令行参数：找到 `name` 后取下一项，缺失或非命令行参数时用 `default`。
 fn arg(name: &str, default: &str) -> String {
     let args: Vec<String> = std::env::args().collect();
     args.iter().position(|a| a == name)
         .and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| default.into())
 }
 
+/// 命令行入口：按第一个参数分派 serve / train / train-nnue / train-stream / simulate / bench / selftest。
+/// 各子命令的参数都有默认值，解析失败时静默回退到默认值。
 fn main() {
     let cmd = std::env::args().nth(1).unwrap_or_else(|| "serve".into());
     match cmd.as_str() {

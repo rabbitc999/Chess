@@ -18,26 +18,40 @@ pub const L1: usize = 32;
 pub const QA: f32 = 16.0;
 pub const FEATURES: usize = 722; // 2 视角色 × 361 点（黑方视角镜像）
 
+/// SCReLU 激活：先截断到 [0, QA] 再平方归一化。
+/// 截断保证累加器即使很大也不会让梯度爆炸，平方项提供非线性。
+/// # Arguments
+/// * `x` - 累加器值
 #[inline]
 pub fn screlu(x: f32) -> f32 {
     let c = x.max(0.0).min(QA);
     c * c / QA
 }
+/// SCReLU 在 x 处的导数；饱和区（<=0 或 >=QA）导数为 0。
+/// # Arguments
+/// * `x` - 累加器值
 #[inline]
 fn screlu_grad(x: f32) -> f32 {
     if x > 0.0 && x < QA { 2.0 * x / QA } else { 0.0 }
 }
 
+/// NNUE 网络参数：稀疏特征到隐藏层再到标量输出
 #[derive(Clone, Debug)]
 pub struct Network {
+    /// 输入到隐藏层的权重，形状 [FEATURES * L1]
     pub feature_w: Vec<f32>,   // [FEATURES * L1]
+    /// 隐藏层偏置，长度 L1
     pub feature_b: [f32; L1],
+    /// 隐藏层到输出的权重，长度 L1
     pub out_w: [f32; L1],
+    /// 输出标量偏置
     pub out_b: f32,
 }
 
 impl Network {
-    /// 小规模随机初始化（对称破缺，避免两支累加器完全相同）
+    /// 小规模随机初始化（对称破缺，避免两支累加器完全相同）。
+    /// # Arguments
+    /// * `seed` - 随机种子，保证可复现
     pub fn random(seed: u64) -> Self {
         let mut s = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
         let mut next = || { s ^= s << 13; s ^= s >> 7; s ^= s << 17; s as f64 / u64::MAX as f64 };
@@ -48,7 +62,11 @@ impl Network {
         Network { feature_w: fw, feature_b: [0.0; L1], out_w: [0.02; L1], out_b: 0.0 }
     }
 
-    /// 由两组活跃特征（红方视角、黑方视角）累加出评估分，单位：兵=1。
+    /// 由两组活跃特征（黑方视角、白方视角）累加出评估分，单位：目。
+    /// 先分别累加两个视角的累加器，再用 SCReLU 之差接输出层，得到黑方视角分数。
+    /// # Arguments
+    /// * `stm` - 黑方视角活跃特征索引
+    /// * `ntm` - 白方视角活跃特征索引
     pub fn evaluate_active(&self, stm: &[usize], ntm: &[usize]) -> f32 {
         let mut a = self.feature_b;
         let mut b = self.feature_b;
@@ -67,6 +85,9 @@ impl Network {
         v
     }
 
+    /// 序列化网络为 JSON 片段，权重保留 5 位小数以控制文件体积。
+    /// # Returns
+    /// 只含 nnue 字段的 JSON 对象字符串
     pub fn to_json(&self) -> String {
         let f = |x: f32| format!("{:.5}", x);
         let fw = self.feature_w.iter().map(|&x| f(x)).collect::<Vec<_>>().join(",");
@@ -77,6 +98,10 @@ impl Network {
             L1, QA as i32, FEATURES, fw, fb, ow, f(self.out_b))
     }
 
+    /// 从 JSON 文本解析网络，数组维度不符时返回 None。
+    /// 内部两个闭包分别解析数组字段和标量字段，避免引入 serde。
+    /// # Arguments
+    /// * `text` - 含 nnue 字段的权重文件文本
     pub fn from_json(text: &str) -> Option<Self> {
         let arr = |key: &str| -> Option<Vec<f32>> {
             let needle = format!("\"{}\"", key);
@@ -109,26 +134,40 @@ impl Network {
     }
 }
 
-/// 一条训练样本：双视角活跃特征 + 目标分（兵=1）
+/// 一条训练样本：双视角活跃特征 + 目标分（单位：目，已归一化）
 #[derive(Clone)]
 pub struct Sample {
+    /// 黑方视角活跃特征索引
     pub stm: Vec<usize>,
+    /// 白方视角活跃特征索引
     pub ntm: Vec<usize>,
+    /// 黑方视角的目标分
     pub target: f32,
 }
 
 /// Adam 训练器（稠密梯度累加，零依赖）
 pub struct Trainer {
+    /// 当前网络
     net: Network,
+    /// 特征权重的一阶/二阶动量
     m_fw: Vec<f32>, v_fw: Vec<f32>,
+    /// 特征偏置的一阶/二阶动量
     m_fb: [f32; L1], v_fb: [f32; L1],
+    /// 输出权重的一阶/二阶动量
     m_ow: [f32; L1], v_ow: [f32; L1],
+    /// 输出偏置的一阶/二阶动量
     m_ob: f32, v_ob: f32,
+    /// 步进计数，用于 Adam 的偏差校正
     t: u32,
+    /// 学习率
     lr: f32,
 }
 
 impl Trainer {
+    /// 用给定网络与学习率构造训练器，动量缓冲区清零。
+    /// # Arguments
+    /// * `net` - 待训练网络
+    /// * `lr` - 学习率
     pub fn new(net: Network, lr: f32) -> Self {
         let n = FEATURES * L1;
         Trainer {
@@ -139,7 +178,11 @@ impl Trainer {
         }
     }
 
-    /// 在样本集上训练若干轮；返回训练前后均方误差
+    /// 在样本集上训练若干轮；返回训练前后均方误差。
+    /// 每轮先累加全批次的稠密梯度，再按 Adam 公式做偏差校正并更新所有参数。
+    /// # Arguments
+    /// * `samples` - 训练样本集
+    /// * `epochs` - 训练轮数
     pub fn fit(&mut self, samples: &[Sample], epochs: usize) -> (f32, f32) {
         let before = self.mse(samples);
         let b1 = 0.9f32; let b2 = 0.999f32; let eps = 1e-8f32;
@@ -193,6 +236,9 @@ impl Trainer {
         (before, self.mse(samples))
     }
 
+    /// 计算当前网络在样本集上的均方误差，用于监控训练收敛。
+    /// # Arguments
+    /// * `samples` - 评估样本集
     pub fn mse(&self, samples: &[Sample]) -> f32 {
         if samples.is_empty() { return 0.0; }
         let mut e = 0.0;
@@ -203,11 +249,17 @@ impl Trainer {
         e / samples.len() as f32
     }
 
+    /// 返回当前网络的克隆，供训练中途存档使用。
     pub fn network(&self) -> Network { self.net.clone() }
 }
 
 /// 将 NNUE 网络写入权重 JSON（合并进现有 linear 权重文件）。
 /// 先移除可能存在的旧 nnue 字段，避免重复键导致前后端解析不一致。
+/// # Arguments
+/// * `linear_json` - 原有线性权重 JSON
+/// * `net` - 待写入的 NNUE 网络
+/// # Returns
+/// 合并后的完整权重 JSON 文本
 pub fn merge_into_weights(linear_json: &str, net: &Network) -> String {
     let cleaned = strip_nnue_field(linear_json);
     let nnue = format!(",\n  \"nnue\": {}", net.to_json());
@@ -220,7 +272,10 @@ pub fn merge_into_weights(linear_json: &str, net: &Network) -> String {
     }
 }
 
-/// 从 JSON 中移除所有 "nnue" 字段（括号配对扫描，保留其余字段原样）
+/// 从 JSON 中移除所有 "nnue" 字段（括号配对扫描，保留其余字段原样）。
+/// 反复删除直到没有为止，避免重复键让前后端读到不同网络。
+/// # Arguments
+/// * `json` - 原始权重 JSON 文本
 fn strip_nnue_field(json: &str) -> String {
     let mut cur = json.to_string();
     // 反复删除第一个 nnue 字段，直到没有为止
@@ -260,10 +315,17 @@ fn strip_nnue_field(json: &str) -> String {
     cur
 }
 
+/// 从权重文件文本中加载 NNUE 网络。
+/// # Arguments
+/// * `text` - 权重文件文本
 pub fn load_nnue(text: &str) -> Option<Network> {
     Network::from_json(text)
 }
 
+/// 保存文本到文件，必要时创建父目录。
+/// # Arguments
+/// * `path` - 目标文件路径
+/// * `text` - 待写入文本
 pub fn save_text(path: &str, text: &str) -> Result<(), String> {
     if let Some(p) = Path::new(path).parent() { let _ = fs::create_dir_all(p); }
     fs::write(path, text).map_err(|e| e.to_string())
@@ -273,10 +335,12 @@ pub fn save_text(path: &str, text: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// 构造一条测试样本，减少重复代码
     fn sample(stm: &[usize], ntm: &[usize], target: f32) -> Sample {
         Sample { stm: stm.to_vec(), ntm: ntm.to_vec(), target }
     }
 
+    /// SCReLU 在负值处截断为 0，在 QA 处饱和
     #[test]
     fn screlu_shape() {
         assert_eq!(screlu(-1.0), 0.0);
@@ -284,6 +348,7 @@ mod tests {
         assert_eq!(screlu(QA * 2.0), QA); // 饱和
     }
 
+    /// 网络序列化再解析后权重应保持一致（5 位小数精度内）
     #[test]
     fn json_roundtrip() {
         let n = Network::random(7);
@@ -295,6 +360,7 @@ mod tests {
         }
     }
 
+    /// 训练应使均方误差下降，验证反向传播与 Adam 更新方向正确
     #[test]
     fn training_reduces_mse() {
         let net = Network::random(3);
@@ -306,6 +372,7 @@ mod tests {
         assert!(after < before, "训练应降低 MSE: {} -> {}", before, after);
     }
 
+    /// 合并 NNUE 字段时应保留原有线性权重字段
     #[test]
     fn merge_keeps_linear_fields() {
         let lin = "{\"material\":[0,1],\"pst\":[0,1]}\n";

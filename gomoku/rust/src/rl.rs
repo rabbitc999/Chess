@@ -14,6 +14,7 @@ pub const SCALE: f64 = 1000.0;
 
 pub type VecW = [f64; DIM];
 
+/// 自对弈训练配置：局数、步数上限、目标/最短手数、随机种子、初始化与输出路径
 #[derive(Clone, Debug)]
 pub struct TrainConfig {
     pub games: usize,
@@ -26,6 +27,7 @@ pub struct TrainConfig {
 }
 
 impl Default for TrainConfig {
+    /// 默认训练配置：2000 局、最多 180 手、目标 90 手、最短 50 手
     fn default() -> Self {
         TrainConfig {
             games: 2000,
@@ -39,6 +41,7 @@ impl Default for TrainConfig {
     }
 }
 
+/// 训练报告：训练前后胜率、最佳胜率、平均/最短手数与最终权重
 #[derive(Clone, Debug)]
 pub struct TrainReport {
     pub games: usize,
@@ -57,6 +60,7 @@ pub struct GameOutcome {
     pub plies: usize,
 }
 
+/// 权重向量与特征向量点积（归一化尺度）
 #[inline]
 fn dot(w: &VecW, f: &[f64; DIM]) -> f64 {
     let mut s = 0.0;
@@ -64,6 +68,7 @@ fn dot(w: &VecW, f: &[f64; DIM]) -> f64 {
     s
 }
 
+/// 把内置默认权重按 SCALE 缩小，作为 RL 的归一化基线
 pub fn normalized_default() -> VecW {
     let w = default_weights();
     let mut out = [0.0; DIM];
@@ -71,12 +76,14 @@ pub fn normalized_default() -> VecW {
     out
 }
 
+/// 把归一化权重放大回局面分数尺度，得到可用于评估的 Weights
 pub fn to_weights(w: &VecW) -> Weights {
     let mut out = default_weights();
     for i in 0..DIM { out.w[i] = w[i] * SCALE; }
     out
 }
 
+/// 权重数值保护：非有限值归零，其余夹紧到 [-6000,6000] 防止发散
 fn clamp(w: &mut VecW) {
     for x in w.iter_mut() {
         if !x.is_finite() { *x = 0.0; }
@@ -84,13 +91,15 @@ fn clamp(w: &mut VecW) {
     }
 }
 
+/// Box-Muller 变换：把两个均匀随机数转为标准正态分布采样
 fn gaussian(rng: &mut Rng) -> f64 {
     let u1 = rng.unit().max(1e-12);
     let u2 = rng.unit();
     (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
 }
 
-/// 依策略采样一步
+/// 依策略采样一步：先算各候选的落子后评估，再用带温度的 softmax 概率抽样。
+/// 温度越低越接近贪心；最高分先减去以稳定 exp 计算。
 fn sample_action(
     board: &mut Board,
     side: u8,
@@ -119,8 +128,9 @@ fn sample_action(
     Some(moves[moves.len() - 1])
 }
 
-/// 一局对弈，返回胜方与手数（winner=0 表示和棋）
-/// temp 为 softmax 探索温度，epsilon 为完全随机走子的概率
+/// 一局对弈，返回胜方与手数（winner=0 表示和棋）。
+/// temp 为 softmax 探索温度，epsilon 为完全随机走子的概率。
+/// 双方分别用各自的权重/温度/随机率；限步未分胜负时按评估优势裁决，避免奖励恒为 0。
 fn play_game_detailed(
     agent: &VecW,
     baseline: &VecW,
@@ -173,6 +183,7 @@ fn play_game_detailed(
     GameOutcome { winner, plies }
 }
 
+/// play_game_detailed 的简化封装：只取胜方颜色
 #[inline]
 fn play_game(
     agent: &VecW,
@@ -212,6 +223,7 @@ pub fn win_rate(agent: &VecW, baseline: &VecW, games: usize, rng: &mut Rng) -> f
     win_rate_with_noise(agent, baseline, games, 0.05, 0.0, rng)
 }
 
+/// 适应度统计：得分率、胜率、平均手数与最短手数
 #[derive(Clone, Copy, Debug)]
 struct ScoreStats {
     score: f64,
@@ -265,6 +277,7 @@ fn simulation_score_stats(
     }
 }
 
+/// 从输出路径读取已有的归一化权重；文件缺失或格式非法返回 None
 fn load_previous(path: &str) -> Option<VecW> {
     let text = std::fs::read_to_string(path).ok()?;
     let weights = Weights::from_json(&text)?;
@@ -273,7 +286,9 @@ fn load_previous(path: &str) -> Option<VecW> {
     Some(out)
 }
 
-/// 执行自对弈训练：胜负与对局长度共同决定适应度
+/// 执行自对弈训练：胜负与对局长度共同决定适应度。
+/// 每代采样 population 个权重扰动，用同一批对局评估，沿适应度加权方向更新；
+/// 逐代衰减扰动幅度，保存最佳检查点，最后与已有模型比较后再写盘。
 pub fn train(cfg: &TrainConfig) -> TrainReport {
     let mut rng = Rng::new(cfg.seed);
     let baseline = normalized_default();
@@ -312,6 +327,7 @@ pub fn train(cfg: &TrainConfig) -> TrainReport {
 
         // 同一代内用同一批对局评估所有候选，降低随机噪声带来的选择偏差
         let eval_seed = rng.next();
+        // 同一代用同一批对局种子评估所有候选，消除对局随机性带来的选择偏差
         for _ in 0..population {
             let mut eps = [0.0; DIM];
             let mut perturbed = w;
@@ -329,6 +345,8 @@ pub fn train(cfg: &TrainConfig) -> TrainReport {
         let var = scores.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / population as f64;
         let std = var.sqrt().max(0.06);
 
+        // 进化策略核心更新：∇J ≈ Σ (适应度标准化值)·扰动方向。
+        // 适应度高于均值的扰动被加强，低于均值的被削弱，实现无梯度策略搜索。
         for i in 0..population {
             let weight = (scores[i] - mean) / std;
             for d in 0..DIM {
@@ -416,6 +434,7 @@ pub fn train(cfg: &TrainConfig) -> TrainReport {
 mod tests {
     use super::*;
 
+    /// 归一化默认权重放大后应还原为内置权重
     #[test]
     fn normalized_default_matches_weights() {
         let w = normalized_default();
@@ -424,6 +443,7 @@ mod tests {
         for i in 0..DIM { assert!((back.w[i] - d.w[i]).abs() < 1e-3); }
     }
 
+    /// 同一 seed 的自对弈评估结果应完全可复现
     #[test]
     fn self_play_is_reproducible() {
         let w = normalized_default();
@@ -433,6 +453,7 @@ mod tests {
         assert_eq!(a.avg_plies, b.avg_plies);
     }
 
+    /// 带噪声对局在同一 seed 下也应可复现
     #[test]
     fn noisy_play_is_reproducible() {
         let mut a = Rng::new(7);
@@ -443,6 +464,7 @@ mod tests {
         assert_eq!(x, y);
     }
 
+    /// 短训练应能跑通并返回合法范围内的胜率与权重
     #[test]
     fn short_training_runs() {
         let cfg = TrainConfig {

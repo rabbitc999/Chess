@@ -2,10 +2,12 @@
 
 use crate::types::*;
 
+/// 创建空棋盘：长度 CELLS、全为 EMPTY 的一维数组
 pub fn empty_board() -> Board {
     vec![EMPTY; CELLS]
 }
 
+/// 从落子序列重建棋盘与下一手颜色；黑先手，每手交替
 pub fn board_from_moves(moves: &[usize]) -> (Board, u8) {
     let mut board = empty_board();
     let mut side = BLACK;
@@ -16,11 +18,13 @@ pub fn board_from_moves(moves: &[usize]) -> (Board, u8) {
     (board, side)
 }
 
+/// 落子：把 mv.pos 处的格子设为 color
 #[inline]
 pub fn do_move(board: &mut Board, mv: Move, color: u8) {
     board[mv.pos] = color;
 }
 
+/// 撤销落子：把 mv.pos 处的格子清为空，供搜索回溯使用
 #[inline]
 pub fn undo_move(board: &mut Board, mv: Move) {
     board[mv.pos] = EMPTY;
@@ -49,6 +53,7 @@ pub fn winner_at(board: &Board, pos: usize, color: u8) -> bool {
     false
 }
 
+/// 扫描全盘找出已五连的胜方；无胜方返回 None
 pub fn board_winner(board: &Board) -> Option<u8> {
     for p in 0..CELLS {
         let color = board[p];
@@ -58,6 +63,7 @@ pub fn board_winner(board: &Board) -> Option<u8> {
     None
 }
 
+/// 判断棋盘是否已落满（和棋条件）
 #[inline]
 pub fn is_full(board: &Board) -> bool {
     board.iter().all(|&x| x != EMPTY)
@@ -79,6 +85,7 @@ pub fn game_over(board: &Board, last_move: Option<usize>) -> Option<u8> {
 mod tests {
     use super::*;
 
+    /// 测试辅助：在指定 (行,列) 坐标批量落子
     fn put(board: &mut Board, color: u8, cells: &[(usize, usize)]) {
         for &(r, c) in cells { board[idx(r, c)] = color; }
     }

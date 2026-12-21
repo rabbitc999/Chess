@@ -34,9 +34,23 @@ let autoPlaying = false;
 let autoTimer: number | undefined;
 let fastForwarding = false; // 显示结果时的快速推演进行中
 
+/**
+ * 把颜色转成中文棋子名。
+ * @param c 棋子颜色
+ * @returns '黑棋' 或 '白棋'
+ */
 const stoneName = (c: Color): string => (c === BLACK ? '黑棋' : '白棋');
+/**
+ * 把落子间隔转成中文时间文案。
+ * @returns '半秒' 或 '1 秒'
+ */
 const stepLabel = (): string => (autoIntervalMs === 500 ? '半秒' : '1 秒');
 
+/**
+ * 把列号换算成画布像素 x 坐标（PAD 为边距，STEP 为格距）。
+ * @param c 列号
+ * @returns 像素 x 坐标
+ */
 function px(c: number): number { return PAD + c * STEP; }
 
 // AI 对战手数统计：不设上限，仅累计并展示
@@ -44,12 +58,19 @@ let finishedGames = 0;
 let totalMoves = 0;
 let minMoves = Infinity;
 let maxMoves = 0;
+/**
+ * 把累计的 AI 对战统计渲染到统计面板（无数据时显示提示）。
+ */
 function renderStats(): void {
   if (!statsBody) return;
   if (finishedGames === 0) { statsBody.textContent = '尚无结束的对局'; return; }
   statsBody.innerHTML = `已结束 <b>${finishedGames}</b> 局 · 平均 <b>${(totalMoves / finishedGames).toFixed(1)}</b> 手`
     + ` · 最短 <b>${minMoves}</b> · 最长 <b>${maxMoves}</b>`;
 }
+/**
+ * 记录一局已结束的 AI 对战手数，更新累计统计并刷新面板。
+ * @param moves 该局总手数
+ */
 function recordFinishedGame(moves: number): void {
   finishedGames++;
   totalMoves += moves;
@@ -58,17 +79,33 @@ function recordFinishedGame(moves: number): void {
   renderStats();
 }
 
+/**
+ * 显示一条短暂提示（toast），1.6 秒后自动淡出。
+ * @param msg 提示文案
+ */
 function showToast(msg: string): void {
   toast.textContent = msg;
   toast.classList.add('show');
   window.setTimeout(() => toast.classList.remove('show'), 1600);
 }
 
+/**
+ * 更新状态栏文案与指示灯样式（'' 常态 / wait 等待 / over 结束）。
+ * @param text 状态文案
+ * @param kind 指示灯类型
+ */
 function setStatus(text: string, kind: '' | 'wait' | 'over' = ''): void {
   statusText.textContent = text;
   statusBox.querySelector('.dot')!.className = `dot ${kind}`;
 }
 
+/**
+ * 在画布 (x,y) 处画一颗棋子：用径向渐变模拟黑白子的立体高光与阴影。
+ * @param x 像素 x 坐标
+ * @param y 像素 y 坐标
+ * @param color 棋子颜色
+ * @param radius 半径
+ */
 function drawStone(x: number, y: number, color: Color, radius: number): void {
   const grad = ctx.createRadialGradient(x - radius * 0.35, y - radius * 0.35, radius * 0.1, x, y, radius);
   if (color === BLACK) {
@@ -89,6 +126,10 @@ function drawStone(x: number, y: number, color: Color, radius: number): void {
   ctx.stroke();
 }
 
+/**
+ * 重绘整个棋盘：木纹背景、网格线与星位、所有棋子、最后落点标记与提示圈。
+ * 每次局面变化后调用，画布是唯一的界面呈现。
+ */
 function render(): void {
   const size = canvas.width;
   const bg = ctx.createLinearGradient(0, 0, size, size);
@@ -114,6 +155,7 @@ function render(): void {
   ctx.strokeRect(px(0), px(0), px(N - 1) - px(0), px(N - 1) - px(0));
 
   ctx.fillStyle = 'rgba(60,40,18,.85)';
+  // 九个星位：行/列取 3、7、11（含天元 7,7），用于定位棋盘
   for (const r of [3, 7, 11]) for (const c of [3, 7, 11]) {
     ctx.beginPath();
     ctx.arc(px(c), px(r), 3, 0, Math.PI * 2);
@@ -152,21 +194,36 @@ function render(): void {
 
 }
 
+/**
+ * 占位实现：原统计面板已移除，保留空函数以兼容现有调用点。
+ * @param _nodes 搜索节点数（已忽略）
+ * @param _ms 搜索耗时（已忽略）
+ */
 function updateStats(_nodes = 0, _ms = 0): void {
   // 统计面板已移除，保留空实现以兼容调用点
 }
 
+/**
+ * 根据当前模式切换界面元素的显示：人机模式显示 .human-only，AI 对战显示 .ai-only。
+ */
 function updateModeUI(): void {
   document.querySelectorAll<HTMLElement>('.human-only').forEach(el => el.classList.toggle('hidden', mode === 'ai'));
   document.querySelectorAll<HTMLElement>('.ai-only').forEach(el => el.classList.toggle('hidden', mode !== 'ai'));
   if (mode === 'ai') renderStats();
 }
 
+/**
+ * 停止自动对战：清除待触发的定时器并关闭自动播放标志。
+ */
 function stopAuto(): void {
   if (autoTimer !== undefined) { clearTimeout(autoTimer); autoTimer = undefined; }
   autoPlaying = false;
 }
 
+/**
+ * 安排下一手 AI 自动落子（仅 AI 对战模式、未结束且无待触发定时器时生效）。
+ * 用 setTimeout 而非轮询，间隔由 autoIntervalMs 决定。
+ */
 function scheduleAuto(): void {
   if (mode !== 'ai' || !autoPlaying || finished || autoTimer !== undefined) return;
   autoTimer = window.setTimeout(() => {
@@ -175,8 +232,13 @@ function scheduleAuto(): void {
   }, autoIntervalMs);
 }
 
+/**
+ * 执行一手 AI 落子：思考 -> 选点 -> 校验合法性 -> 落子 -> 判定胜负 -> 状态更新。
+ * 用 myGame 快照比对 gameId，防止重开/悔棋后旧的异步结果污染当前对局。
+ */
 async function aiTurn(): Promise<void> {
   if (finished || thinking) return;
+  // 快照局号：await 期间若开新局，gameId 会变化，借此丢弃过期结果
   const myGame = gameId;
   const mover = side;
   thinking = true;
@@ -186,6 +248,7 @@ async function aiTurn(): Promise<void> {
     if (myGame !== gameId) return;
     const result = await chooseMove(board, mover, forbidden);
     if (myGame !== gameId) return;
+    // 兜底：若引擎返回占用点或黑方禁手点，改选第一个合法空点
     if (board[result.pos] !== EMPTY
       || (forbidden && mover === BLACK && forbiddenKind(board, result.pos, mover))) {
       const fallback = board.findIndex(v => v === EMPTY
@@ -225,7 +288,11 @@ async function aiTurn(): Promise<void> {
   }
 }
 
-/** 开新局；人机模式下玩家执白则 AI 先走，AI 对战模式下双方自动轮流走 */
+/**
+ * 开新局；人机模式下玩家执白则 AI 先走，AI 对战模式下双方自动轮流走。
+ * gameId 自增使所有进行中的异步 AI 回合失效。
+ * @param message 开局时显示的提示文案
+ */
 function resetGame(message: string): void {
   gameId++;
   if (autoTimer !== undefined) { clearTimeout(autoTimer); autoTimer = undefined; }
@@ -256,6 +323,9 @@ function resetGame(message: string): void {
   showToast(message);
 }
 
+/**
+ * 棋盘点击：把像素坐标换算成行列，校验空点与禁手后落子，随后触发 AI 应手。
+ */
 canvas.addEventListener('click', ev => {
   if (mode !== 'human' || finished || thinking || side !== playerColor) return;
   const rect = canvas.getBoundingClientRect();
@@ -297,6 +367,9 @@ document.querySelectorAll<HTMLElement>('.level[data-mode]').forEach(el => {
   });
 });
 
+/**
+ * 禁手开关：切换黑方三三/四四/长连禁手规则并重开对局。
+ */
 document.querySelectorAll<HTMLElement>('.level[data-forbidden]').forEach(el => {
   el.addEventListener('click', () => {
     forbidden = el.dataset.forbidden === 'on';
@@ -317,6 +390,9 @@ document.getElementById('newGame')!.addEventListener('click', () => {
   resetGame(mode === 'ai' ? 'AI 对战重新开始' : (playerColor === BLACK ? '新开一局，你执黑先行' : '新开一局，AI 执黑先手'));
 });
 
+/**
+ * 悔棋：弹出玩家与 AI 各一手（人机模式按 undoCount 决定），重置状态并按需触发 AI。
+ */
 document.getElementById('undo')!.addEventListener('click', () => {
   if (thinking) return;
   if (history.length === 0) { showToast('还没有可悔的棋'); return; }
@@ -345,6 +421,9 @@ document.getElementById('undo')!.addEventListener('click', () => {
   showToast(`已悔 ${times} 手`);
 });
 
+/**
+ * 提示按钮：用最强搜索算出建议落点，在当前棋盘上画圈提示（不真正落子）。
+ */
 hintBtn.addEventListener('click', async () => {
   if (mode !== 'human' || finished || thinking) return;
   thinking = true;
@@ -361,7 +440,10 @@ hintBtn.addEventListener('click', async () => {
   }
 });
 
-/** 显示结果：让双方 AI 立即连续落子，快进到终局并停在该结果上 */
+/**
+ * 显示结果：让双方 AI 立即连续落子，快进到终局并停在该结果上。
+ * 每步 await 让出主线程以刷新画面，guard 限制最多 N*N 步防止死循环。
+ */
 async function fastForwardToEnd(): Promise<void> {
   if (mode !== 'ai' || fastForwarding) return;
   // 已结束则先自动开新局再推演，方便连续观看多盘结果

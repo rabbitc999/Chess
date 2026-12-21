@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { candidates, emptyBoard, isWinningMove, nearbyCells } from '../src/engine.js';
 import { BLACK, WHITE, idx } from '../src/types.js';
 
+// 候选落点生成与邻域筛选的单元测试
 describe('候选点生成', () => {
   it('开局只考虑天元', () => {
     expect(candidates(emptyBoard(), BLACK, 10)).toEqual([idx(7, 7)]);

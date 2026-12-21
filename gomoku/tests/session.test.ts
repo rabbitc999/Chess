@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { resultSummary, sideAfterMoves, undoCount, winnerLabel } from '../src/session.js';
 import { BLACK, WHITE } from '../src/types.js';
 
+// 行棋方交替、悔棋手数与胜负文案的单元测试
 describe('对局流程', () => {
   it('第 0 手黑先，之后交替', () => {
     expect(sideAfterMoves(0)).toBe(BLACK);

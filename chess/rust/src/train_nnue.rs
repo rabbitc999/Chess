@@ -14,6 +14,7 @@ use crate::types::*;
 
 const WIN_TARGET: f32 = 8.0;
 
+/// NNUE 训练配置：采样局数、单局步数、种子、输出权重路径与初始网络来源。
 pub struct TrainConfig {
     pub games: u32,
     pub max_plies: u32,
@@ -24,12 +25,14 @@ pub struct TrainConfig {
 }
 
 impl Default for TrainConfig {
+    /// 默认 300 局、每局 160 步、固定种子，随机初始化网络。
     fn default() -> Self {
         TrainConfig { games: 300, max_plies: 160, seed: 20261218,
             out: "models/rl-weights.json".into(), init_from: String::new() }
     }
 }
 
+/// 训练报告：局数、样本数、训练前后 MSE 与输出权重路径。
 #[derive(Clone, Debug)]
 pub struct TrainReport {
     pub games: u32,
@@ -140,6 +143,7 @@ fn add_material_probes(samples: &mut Vec<Sample>, w: &Weights, pst: &[[f64; 90];
     }
 }
 
+/// 全量训练：采样自对弈 + 子力探针 + 对称增强，一次性 Adam 训练后合并写回权重文件。
 pub fn train(cfg: &TrainConfig) -> TrainReport {
     let pst = build_pst();
     let baseline = default_weights();
@@ -253,6 +257,7 @@ mod tests {
     use super::*;
 
     #[test]
+    /// 小规模训练应产出有效网络，且 MSE 不应比训练前更高。
     fn training_produces_valid_nnue() {
         let cfg = TrainConfig { games: 4, max_plies: 30, seed: 7,
             out: String::new(), init_from: String::new() };
@@ -263,6 +268,7 @@ mod tests {
     }
 
     #[test]
+    /// 红方多一车时，红方自举分应为正、黑方为负，验证目标分的视角符号。
     fn bootstrap_sign_is_consistent() {
         // 红方多一个车时，红方视角自举分应显著为正
         let pst = build_pst();

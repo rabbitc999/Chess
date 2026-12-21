@@ -3,6 +3,7 @@ import { WEIGHTS } from '../src/ai.js';
 import { emptyBoard, evaluate, extractOne, localSearch } from '../src/engine.js';
 import { BLACK, WHITE, idx } from '../src/types.js';
 
+// 线性评估、特征提取与搜索行为的单元测试
 describe('评估与搜索', () => {
   it('权重包含 16 维且五连权重最高', () => {
     expect(WEIGHTS.length).toBe(16);
@@ -26,6 +27,7 @@ describe('评估与搜索', () => {
 
   it('搜索会立即成五', () => {
     const b = emptyBoard();
+    // 黑棋横向四连(5..8)，两端 7,4 / 7,9 任一成五即胜
     for (let c = 5; c < 9; c++) b[idx(7, c)] = BLACK;
     b[idx(2, 2)] = WHITE;
     b[idx(2, 3)] = WHITE;
