@@ -10,9 +10,9 @@
 
 ## 一键运行（最简单）
 
-**Windows**：双击根目录的 `运行棋类游戏.bat`，或在 PowerShell 中运行 `.\运行棋类游戏.ps1`；**Git Bash / macOS / Linux**：执行 `bash 运行棋类游戏.sh`。
+**Windows** 下双击根目录的 `运行棋类游戏.bat`，或在 PowerShell 中运行 `.\运行棋类游戏.ps1`；**Git Bash / macOS / Linux** 下执行 `bash 运行棋类游戏.sh`。
 
-脚本会自动完成：检查/构建三个前端 → 启动三个 Rust 后端 → 在 `http://127.0.0.1:8080` 托管统一入口页并打开浏览器。按 `Ctrl+C` 停止（会同时关闭三个后端）。端口可用环境变量 `CHESS_PORT` 修改。
+脚本会自动检查/构建三个前端、启动三个 Rust 后端，然后在 `http://127.0.0.1:8080` 托管统一入口页并打开浏览器。按 `Ctrl+C` 停止（会同时关闭三个后端）。端口可用环境变量 `CHESS_PORT` 修改。
 
 也可直接运行：
 
@@ -26,7 +26,7 @@ node start.mjs --no-open    # 不自动打开浏览器
 
 ## 直接打开页面
 
-不启动后端时也可以直接用浏览器打开根目录 `index.html`：一键脚本构建的 `dist/app.js` 已内联训练权重，前端引擎完全可用。若后端未启动，页面会自动回退到浏览器内置引擎。
+不启动后端时也可以直接用浏览器打开根目录 `index.html`，一键脚本构建的 `dist/app.js` 已内联训练权重，前端引擎完全可用。若后端未启动，页面会自动回退到浏览器内置引擎。
 
 ## 目录结构
 
@@ -84,7 +84,7 @@ npm run simulate:chess / npm run simulate:gomoku / npm run simulate:go
 | 五子棋 | 18082 | `GET /health` | `POST /move`，body `{"moves":[...],"forbidden":true}` |
 | 围棋 | 18083 | `GET /health` | `POST /move`，body `{"board":[361 ints],"side":1\|2}` |
 
-五子棋还支持 `board` + `side` 输入。三个后端都统一用最强搜索，旧 `level` / `seed` / `noise` 字段保留兼容但已忽略。训练分别使用 `train:chess` / `train:gomoku` / `train:go`，结果写入各自子项目的 `models/rl-weights.json`，重新构建后内联进前端。围棋训练采用自对弈进化策略：每轮采样 10 组权重扰动、每组对基线打 4 局，以适应度（只看胜负）更新权重。
+五子棋还支持 `board` + `side` 输入。三个后端都统一用最强搜索，旧 `level` / `seed` / `noise` 字段保留兼容但已忽略。训练分别使用 `train:chess` / `train:gomoku` / `train:go`，结果写入各自子项目的 `models/rl-weights.json`，重新构建后内联进前端。围棋训练采用自对弈进化策略，每轮采样 10 组权重扰动、每组对基线打 4 局，以适应度（只看胜负）更新权重。
 
 ## 规则与实现要点
 
