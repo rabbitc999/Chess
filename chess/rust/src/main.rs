@@ -22,7 +22,10 @@ fn main() {
         "serve" => {
             let port: u16 = arg("--port", "18081").parse().unwrap_or(18081);
             let path = arg("--weights", "models/rl-weights.json");
-            serve(port, Arc::new(Backend::load(&path)));
+            if let Err(e) = serve(port, Arc::new(Backend::load(&path))) {
+                eprintln!("[HTTP] 服务启动失败: {}", e);
+                std::process::exit(1);
+            }
         }
         "train" => {
             let games: u32 = arg("--games", "300").parse().unwrap_or(300);
