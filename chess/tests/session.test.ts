@@ -28,11 +28,11 @@ describe('对局会话流程（红先）', () => {
     expect(undoCount(null, 1, false, null)).toBe(1);
   });
 
-  /** 文案要区分玩家/AI 获胜与和棋，并带上正确的结束原因。 */
-  it('胜负文案区分玩家与 AI', () => {
-    expect(winnerLabel(RED, RED, 'checkmate')).toContain('你');
-    expect(winnerLabel(BLACK, RED, 'stalemate')).toContain('AI');
-    expect(winnerLabel(RED, null, 'checkmate')).toContain('AI');
-    expect(winnerLabel(null, RED, 'draw')).toContain('和棋');
+  /** 胜负文案只写胜方颜色与结束原因，不带「你 / AI」括号，和棋单独显示。 */
+  it('胜负文案只写胜方颜色与结束原因', () => {
+    expect(winnerLabel(RED, RED, 'checkmate')).toBe('红方获胜 · 将死');
+    expect(winnerLabel(BLACK, RED, 'stalemate')).toBe('黑方获胜 · 困毙');
+    expect(winnerLabel(RED, null, 'checkmate')).toBe('红方获胜 · 将死');
+    expect(winnerLabel(null, RED, 'draw')).toBe('和棋（自然限着）');
   });
 });

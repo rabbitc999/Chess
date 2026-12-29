@@ -26,15 +26,15 @@ export function undoCount(player: Color, historyLength: number, finished: boolea
 }
 
 /**
- * 生成胜负状态文案，标明是"你"还是"AI"获胜（人机对战用）。
+ * 生成胜负状态文案，只写胜方颜色，不再用括号标注「你 / AI」。
  * @param winner 胜方颜色，0 为和棋
- * @param player 玩家执子颜色
+ * @param player 玩家执子颜色（保留参数以兼容调用方，文案不再使用）
  * @returns 用于状态栏的中文文案
  */
 export function winnerLabel(winner: Color | 0, player: Color): string {
+  void player;
   if (winner === 0) return '和棋：棋盘已满';
-  const who = winner === player ? '你' : 'AI';
-  return `${winner === BLACK ? '黑棋' : '白棋'}（${who}）获胜`;
+  return `${winner === BLACK ? '黑棋' : '白棋'}获胜`;
 }
 
 /**
@@ -46,6 +46,6 @@ export function winnerLabel(winner: Color | 0, player: Color): string {
 export function resultSummary(winner: Color | 0, plies: number): string {
   const result = winner === 0
     ? '和棋：棋盘已满'
-    : `${winner === BLACK ? '黑棋' : '白棋'}（AI）获胜`;
+    : `${winner === BLACK ? '黑棋' : '白棋'}获胜`;
   return `${result} · 共 ${plies} 手`;
 }

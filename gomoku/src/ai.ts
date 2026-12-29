@@ -1,30 +1,9 @@
-import weightData from '../models/rl-weights.json';
-import { parseNnue, NnueNetwork } from './nnue.js';
-import { localSearch } from './engine.js';
+import { localSearch, SEARCH_DEPTH, BEAM_WIDTH } from './engine.js';
 import { isForbidden } from './forbidden.js';
 import { Board, Color, SearchResult } from './types.js';
 
 /** Rust 后端服务地址（本地回环，端口 18082） */
 export const BACKEND_URL = 'http://127.0.0.1:18082';
-/** 打包进前端的强化学习权重文件 */
-const model = weightData as { weights: number[] };
-/** 线性评估用的 16 维权重 */
-export const WEIGHTS: number[] = model.weights;
-
-/** 统一最强搜索：3 层迭代加深，无噪声、无随机采样、无节奏限制 */
-export const SEARCH_DEPTH = 3;
-
-let cachedNnue: NnueNetwork | null | undefined;
-/**
- * 懒加载并缓存 NNUE 网络（从权重 JSON 的 nnue 字段解析）。
- * 首次调用解析，之后直接返回缓存；无 nnue 字段时返回 null。
- * @returns 解析好的 NNUE 网络或 null
- */
-export function trainedNnue(): NnueNetwork | null {
-  if (cachedNnue !== undefined) return cachedNnue;
-  cachedNnue = parseNnue(JSON.stringify(weightData));
-  return cachedNnue;
-}
 
 let backendState: boolean | null = null;
 
@@ -62,7 +41,7 @@ export async function detectBackend(force = false): Promise<boolean> {
 }
 
 /**
- * 选择 AI 落点：优先 Rust HTTP 后端，失败回退浏览器内置引擎。统一最强搜索，无噪声。
+ * 选择 AI 落点：优先 Rust HTTP 后端，失败回退浏览器内置朴素启发式引擎。
  * 调后端时把棋盘与禁手开关 POST 到 /move，并校验返回落点合法（空点、非禁手）。
  * @param board 当前棋盘
  * @param side 待落子颜色
@@ -94,7 +73,5 @@ export async function chooseMove(
       backendState = false;
     }
   }
-  return localSearch(board, side, WEIGHTS, SEARCH_DEPTH, 0, 1, {
-    forbidden,
-  }, trainedNnue());
+  return localSearch(board, side, { depth: SEARCH_DEPTH, width: BEAM_WIDTH, forbidden });
 }

@@ -1,22 +1,22 @@
-// 浏览器内置 AI 的回归测试：验证权重配置、搜索确定性与走法合法性
+// 围棋 AI 接口测试：KataGo 后端协议常量与离线兜底行为
 import { describe, expect, it } from 'vitest';
-import { chooseMoveSync, currentWeights, TOP_K, SEARCH_DEPTH } from '../src/ai.js';
-import { BLACK, emptyBoard, idx } from '../src/types.js';
+import { BACKEND_URL, chooseMoveSync } from '../src/ai.js';
+import { BLACK, emptyBoard, idx, PASS } from '../src/types.js';
 
-describe('围棋 AI', () => {
-  /** 权重文件应提供与特征维度一致的 8 个线性系数 */
-  it('加载 8 维训练权重', () => {
-    expect(currentWeights()).toHaveLength(8);
+describe('围棋 AI（KataGo 后端 + 离线兜底）', () => {
+  it('后端地址指向本地 18083 端口', () => {
+    expect(BACKEND_URL).toBe('http://127.0.0.1:18083');
   });
 
-  /** 选点配置为 topK=1、5 层搜索，不再按难度分档 */
-  it('统一最强选点配置（无难度分档）', () => {
-    expect(TOP_K).toBe(1);
-    expect(SEARCH_DEPTH).toBe(5);
+  /** 离线兜底只保证合法，不再运行旧的线性/NNUE 算法 */
+  it('空棋盘兜底落点合法且标记 fallback', () => {
+    const r = chooseMoveSync(emptyBoard(), BLACK);
+    expect(r.engine).toBe('fallback');
+    expect(r.pos).toBeGreaterThanOrEqual(0);
+    expect(r.pos).toBeLessThan(361);
   });
 
-  /** 同一局面重复搜索应得到完全相同的落点和分数，确保无隐藏随机性 */
-  it('相同局面给出确定性走法（无噪声、无随机采样）', () => {
+  it('相同局面兜底确定性一致', () => {
     const board = emptyBoard();
     board[idx(9, 9)] = BLACK;
     const a = chooseMoveSync(board, 2);
@@ -25,10 +25,8 @@ describe('围棋 AI', () => {
     expect(a.score).toBe(b.score);
   });
 
-  /** 空棋盘上必须给出一个合法索引，而不是 PASS 或越界值 */
-  it('走法合法且非空', () => {
-    const r = chooseMoveSync(emptyBoard(), BLACK);
-    expect(r.pos).toBeGreaterThanOrEqual(0);
-    expect(r.pos).toBeLessThan(361);
+  it('无可落点时返回虚着 PASS', () => {
+    const board = new Array(361).fill(BLACK);
+    expect(chooseMoveSync(board, 2).pos).toBe(PASS);
   });
 });

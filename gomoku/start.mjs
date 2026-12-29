@@ -81,8 +81,7 @@ async function startBackend() {
       return null;
     }
   }
-  const weights = path.join(ROOT, 'models', 'rl-weights.json');
-  const child = spawn(exe, ['serve', '--port', String(BACKEND_PORT), '--weights', weights], {
+  const child = spawn(exe, ['serve', '--port', String(BACKEND_PORT)], {
     cwd: ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -143,7 +142,19 @@ function startStaticServer() {
     } else log('静态服务器错误:', e.message);
     process.exit(1);
   });
-  server.listen(PORT, () => {
+  // 仅绑定回环地址，并在打开浏览器前确认该端口返回的确实是本页面
+  server.listen(PORT, '127.0.0.1', async () => {
+    try {
+      const res = await fetch(`http://127.0.0.1:${PORT}/`, { signal: AbortSignal.timeout(1500) });
+      const html = await res.text();
+      if (!res.ok || !html.includes('<title>五子棋</title>')) {
+        log(`端口 ${PORT} 已被其他服务占用，请设置 GOMOKU_PORT 换一个端口`);
+        process.exit(1);
+      }
+    } catch (e) {
+      log(`无法验证本地页面（${e.message}），请设置 GOMOKU_PORT 换一个端口`);
+      process.exit(1);
+    }
     log(`页面已就绪：http://127.0.0.1:${PORT}`);
     log('按 Ctrl+C 停止（会同时关闭后端）');
     if (!NO_OPEN) openBrowser(`http://127.0.0.1:${PORT}`);

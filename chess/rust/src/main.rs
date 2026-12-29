@@ -1,11 +1,9 @@
 use std::sync::Arc;
-use xiangqi_backend::eval::{build_pst, default_weights, evaluate_red, extract_features};
+use xiangqi_backend::engine::{do_move, from_fen, initial_board, to_fen};
 use xiangqi_backend::http::{serve, Backend};
-use xiangqi_backend::moves::{legal_moves, pseudo_moves};
-use xiangqi_backend::rl::{train, TrainConfig};
-use xiangqi_backend::search::{Engine, MATE};
+use xiangqi_backend::moves::{game_status, legal_moves};
+use xiangqi_backend::txc::{choose_fc_move, txc_from_board, txc_generate, txc_make, txc_search, TxcMove};
 use xiangqi_backend::types::*;
-use xiangqi_backend::engine::{from_fen, initial_board, to_fen};
 
 /// 读取命令行参数：找到 `name` 后取下一项，缺失或非命令行参数时用 `default`。
 fn arg(name: &str, default: &str) -> String {
@@ -14,101 +12,110 @@ fn arg(name: &str, default: &str) -> String {
         .and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| default.into())
 }
 
-/// 命令行入口：按第一个参数分派 serve / train / train-nnue / train-stream / simulate / bench / selftest。
-/// 各子命令的参数都有默认值，解析失败时静默回退到默认值。
+/// 命令行入口：按第一个参数分派 serve / search / simulate / bench / selftest。
 fn main() {
     let cmd = std::env::args().nth(1).unwrap_or_else(|| "serve".into());
     match cmd.as_str() {
         "serve" => {
             let port: u16 = arg("--port", "18081").parse().unwrap_or(18081);
-            let path = arg("--weights", "models/rl-weights.json");
-            if let Err(e) = serve(port, Arc::new(Backend::load(&path))) {
+            if let Err(e) = serve(port, Arc::new(Backend::load())) {
                 eprintln!("[HTTP] 服务启动失败: {}", e);
                 std::process::exit(1);
             }
         }
-        "train" => {
-            let games: u32 = arg("--games", "300").parse().unwrap_or(300);
-            let cfg = TrainConfig { games, out: arg("--out", "models/rl-weights.json"), init: arg("--init", "zero"),
-                seed: arg("--seed", "20261218").parse().unwrap_or(20261218),
-                ..TrainConfig::default() };
-            let report = train(&cfg, None);
-            println!("\n训练摘要: {} 局, {} 步, 胜率 {:.1}% -> {:.1}%",
-                report.games, report.plies, report.initial_win_rate * 100.0, report.final_win_rate * 100.0);
-        }
-        "train-nnue" => {
-            let games: u32 = arg("--games", "300").parse().unwrap_or(300);
-            let cfg = xiangqi_backend::train_nnue::TrainConfig {
-                games,
-                max_plies: arg("--max-plies", "160").parse().unwrap_or(160),
-                seed: arg("--seed", "20261218").parse().unwrap_or(20261218),
-                out: arg("--out", "models/rl-weights.json"),
-                init_from: arg("--init-from", ""),
-            };
-            let report = xiangqi_backend::train_nnue::train(&cfg);
-            println!("\n[摘要] NNUE {} 局 | {} 样本 | MSE {:.4} -> {:.4} | 输出 {}",
-                report.games, report.samples, report.mse_before, report.mse_after, report.out);
-        }
-        "train-stream" => {
-            let games: u32 = arg("--games", "300").parse().unwrap_or(300);
-            let cfg = xiangqi_backend::train_nnue::TrainConfig {
-                games,
-                max_plies: arg("--max-plies", "160").parse().unwrap_or(160),
-                seed: arg("--seed", "20261218").parse().unwrap_or(20261218),
-                out: arg("--out", "models/rl-weights.json"),
-                init_from: arg("--init-from", ""),
-            };
-            let chunk: u32 = arg("--chunk", "200").parse().unwrap_or(200);
-            let epochs: usize = arg("--epochs", "3").parse().unwrap_or(3);
-            let ckpt: u32 = arg("--ckpt", "10000").parse().unwrap_or(10000);
-            let report = xiangqi_backend::train_nnue::train_stream(&cfg, chunk, epochs, ckpt);
-            println!("\n[摘要] 流式 NNUE {} 局 | {} 样本 | MSE {:.4} -> {:.4} | 输出 {}",
-                report.games, report.samples, report.mse_before, report.mse_after, report.out);
+        "search" => {
+            let fen = arg("--fen", "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w");
+            let depth: i32 = arg("--depth", "4").parse().unwrap_or(4).clamp(1, 4);
+            let (board, side) = from_fen(&fen).unwrap_or_else(|e| { eprintln!("{}", e); std::process::exit(2); });
+            let mut p = txc_from_board(&board, side);
+            for text in arg("--moves", "").split_whitespace() {
+                if text.len() != 4 { eprintln!("非法着法 {}", text); std::process::exit(2); }
+                let from = ('a'..='i').position(|c| c == text.chars().next().unwrap());
+                let to = ('a'..='i').position(|c| c == text.chars().nth(2).unwrap());
+                let (Some(f), Some(t), Some(r), Some(d)) = (from, to,
+                    text.chars().nth(1).unwrap().to_digit(10), text.chars().nth(3).unwrap().to_digit(10))
+                else { eprintln!("非法着法 {}", text); std::process::exit(2); };
+                let mv = TxcMove {
+                    from: (f * 12 + r as usize) as u8,
+                    to: (t * 12 + d as usize) as u8,
+                };
+                let legal = txc_generate(&mut p);
+                if !legal.contains(&mv) { eprintln!("非法着法 {}", text); std::process::exit(2); }
+                txc_make(&mut p, mv);
+            }
+            let r = txc_search(&mut p, depth);
+            println!("bestmove {}{}{}{} score_red {} depth {} nodes {}",
+                r.mv.from / 12, r.mv.from % 12, r.mv.to / 12, r.mv.to % 12, r.score, r.depth, r.nodes);
         }
         "simulate" => {
             let games: usize = arg("--games", "100").parse().unwrap_or(100);
-            let seed: u64 = arg("--seed", "20261218").parse().unwrap_or(20261218);
-            let out = arg("--out", "models/rl-weights.json");
-            let weights = xiangqi_backend::eval::weights_from_json(
-                &std::fs::read_to_string(&out).unwrap_or_default()
-            ).unwrap_or_else(default_weights);
-            let pst = build_pst();
-            let s = xiangqi_backend::search::simulate_ai_games(&weights, &pst, games, seed);
+            let depth: i32 = arg("--depth", "4").parse().unwrap_or(4).clamp(1, 4);
+            let mut red_wins = 0usize;
+            let mut black_wins = 0usize;
+            let mut draws = 0usize;
+            let mut total_plies = 0usize;
+            let mut shortest = usize::MAX;
+            let mut longest = 0usize;
+            for _ in 0..games {
+                let mut b = initial_board();
+                let mut side = RED;
+                let mut halfmove = 0u32;
+                let mut plies = 0usize;
+                loop {
+                    let st = game_status(&mut b, side, halfmove);
+                    if st.over {
+                        match st.winner {
+                            Some(RED) => red_wins += 1,
+                            Some(BLACK) => black_wins += 1,
+                            None => draws += 1,
+                            _ => {}
+                        }
+                        break;
+                    }
+                    let (mv, _, _) = match choose_fc_move(&b, side, depth) {
+                        Some(v) => v,
+                        None => { draws += 1; break; }
+                    };
+                    halfmove = if do_move(&mut b, mv) != EMPTY { 0 } else { halfmove + 1 };
+                    side = opposite(side);
+                    plies += 1;
+                    if plies >= 600 { draws += 1; break; }
+                }
+                total_plies += plies;
+                shortest = shortest.min(plies);
+                longest = longest.max(plies);
+            }
             println!(
-                "[模拟] {} 局 | 平均 {:.1} 手 | 最短 {} | 最长 {} | 短局(<50) {} | 红 {} 黑 {} 和 {}",
-                s.games, s.avg_plies, s.min_plies, s.max_plies, s.short_games,
-                s.red_wins, s.black_wins, s.draws);
+                "[模拟] FC 引擎 {} 局（{} 层）| 平均 {:.1} 手 | 最短 {} | 最长 {} | 红 {} 黑 {} 和 {}",
+                games, depth, total_plies as f64 / games as f64, shortest, longest,
+                red_wins, black_wins, draws);
         }
         "bench" => {
-            let w = default_weights();
-            let pst = build_pst();
             let mut b = initial_board();
-            let mut engine = Engine::new(&w, &pst);
             let start = std::time::Instant::now();
-            let mut rng = xiangqi_backend::search::make_rng(7);
-            for _ in 0..20 {
-                if let Some(r) = engine.search(&mut b, RED, 3, 0, 0.0, &mut rng) {
-                    xiangqi_backend::engine::do_move(&mut b, r.mv);
-                    let _ = engine.search(&mut b, BLACK, 3, 0, 0.0, &mut rng).map(|r| {
-                        xiangqi_backend::engine::do_move(&mut b, r.mv);
-                    });
+            for i in 0..20 {
+                if let Some((mv, _, _)) = choose_fc_move(&b, RED, 4) {
+                    do_move(&mut b, mv);
                 }
+                if let Some((mv, _, _)) = choose_fc_move(&b, BLACK, 4) {
+                    do_move(&mut b, mv);
+                }
+                if i == 0 { println!("[bench] 首回合用时 {:?}", start.elapsed()); }
             }
-            println!("[bench] 20 回合搜索耗时 {:?}", start.elapsed());
+            println!("[bench] 20 回合 FC 老头难度搜索总耗时 {:?}", start.elapsed());
         }
         "selftest" => {
             let (b, side) = from_fen(&to_fen(&initial_board(), RED)).unwrap();
-            let mut b = b;
-            let n = legal_moves(&mut b, side).len();
-            let f = extract_features(&b, &build_pst());
-            println!("[selftest] 初始局面合法走法 {} 个, 特征值之和 {:.4}, 红方评估 {:.4}, MATE={}",
-                n, f.iter().sum::<f64>(), evaluate_red(&b, &default_weights(), &build_pst()), MATE);
-            println!("[selftest] 伪合法走法 {} 个", pseudo_moves(&b, RED).len());
+            let mut p = txc_from_board(&b, side);
+            let n = txc_generate(&mut p).len();
+            let r = txc_search(&mut p, 4);
+            println!("[selftest] 原版初始局面合法走法 {} 个, FC 4 层最优着法 {}{}->{}{}, score_red {}, nodes {}",
+                n, r.mv.from / 12, r.mv.from % 12, r.mv.to / 12, r.mv.to % 12, r.score, r.nodes);
+            println!("[selftest] 本项目 90 格合法走法 {} 个", legal_moves(&mut b.clone(), side).len());
         }
         _ => {
-            eprintln!("用法: xiangqi <serve|train|bench|selftest> [--port N] [--games N] [--out PATH] [--weights PATH]");
+            eprintln!("用法: xiangqi <serve|search|simulate|bench|selftest> [--port N] [--games N] [--depth 1..4] [--fen FEN] [--moves ...]");
             std::process::exit(2);
         }
     }
 }
-

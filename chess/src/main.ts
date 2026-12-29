@@ -1,4 +1,4 @@
-import { chooseMove, probeBackend } from './ai.js';
+import { chooseMove, DEFAULT_DIFFICULTY, DIFFICULTY_DEPTH, DIFFICULTY_LABEL, normalizeDifficulty, probeBackend, Difficulty } from './ai.js';
 import { doMove, initialBoard } from './board.js';
 import { gameStatus, legalMoves, moveToChinese } from './moves.js';
 import { sideAfterMoves, undoCount, winnerLabel } from './session.js';
@@ -32,6 +32,7 @@ let selected: number | null = null;
 let legal: Move[] = [];
 let mode: Mode = 'human';
 let playerColor: Color = RED;
+let difficulty: Difficulty = DEFAULT_DIFFICULTY;
 let rustOnline = false;
 let busy = false;
 let finished = false;
@@ -302,11 +303,12 @@ async function aiTurn(): Promise<void> {
   const myGame = gameId;
   const mover = side;
   busy = true;
-  setStatus(mode === 'ai' ? `${colorName(mover)} AI 思考中…` : 'AI 思考中…', 'wait');
+  setStatus(mode === 'ai' ? `${colorName(mover)} AI（${DIFFICULTY_LABEL[difficulty]}）思考中…`
+    : `AI（${DIFFICULTY_LABEL[difficulty]}）思考中…`, 'wait');
   await new Promise(r => setTimeout(r, mode === 'ai' ? 60 : 180));
   try {
     if (myGame !== gameId) return;
-    const result = await chooseMove(board, mover, rustOnline);
+    const result = await chooseMove(board, mover, rustOnline, difficulty);
     // 后端请求失败时框架已回退，需同步状态避免每步都超时等待
     if (result.backend === 'typescript' && rustOnline) rustOnline = false;
     if (myGame !== gameId) return;
@@ -376,6 +378,15 @@ document.querySelectorAll<HTMLElement>('.level[data-color]').forEach(el => {
   });
 });
 
+/** FC 难度按钮：小孩 / 大人 / 老头，对应原版菜单 2 / 3 / 4 层搜索，默认老头。 */
+document.querySelectorAll<HTMLElement>('.level[data-difficulty]').forEach(el => {
+  el.addEventListener('click', () => {
+    difficulty = normalizeDifficulty(el.dataset.difficulty);
+    document.querySelectorAll('.level[data-difficulty]').forEach(x => x.classList.toggle('active', x === el));
+    showToast(`AI 难度：${DIFFICULTY_LABEL[difficulty]}（FC 原版 ${DIFFICULTY_DEPTH[difficulty]} 层）`);
+  });
+});
+
 /** 新开一局按钮：按当前模式给出不同提示。 */
 newBtn.addEventListener('click', () => resetGame(mode === 'ai' ? 'AI 对战重新开始' : '新开一局'));
 
@@ -415,7 +426,7 @@ hintBtn.addEventListener('click', async () => {
   busy = true;
   setStatus('正在计算提示…', 'wait');
   try {
-    const r = await chooseMove(board, side, rustOnline);
+    const r = await chooseMove(board, side, rustOnline, difficulty);
     hintMove = r.move;
     draw();
     setStatus(`轮到你落子（${colorName(side)}）`);
@@ -458,11 +469,11 @@ async function fastForwardToEnd(): Promise<void> {
   try {
     while (myGame === gameId && !finished) {
       const mover = side;
-      const result = await chooseMove(board, mover, rustOnline);
+      const result = await chooseMove(board, mover, rustOnline, difficulty);
       if (myGame !== gameId) return;
       if (result.backend === 'typescript' && rustOnline) rustOnline = false;
       applyMove(result.move, mover);
-      if (checkEnd()) break; // checkEnd 已写入胜负状态（红方/黑方 AI 获胜）
+      if (checkEnd()) break; // checkEnd 已写入胜负状态（红方/黑方获胜）
       await new Promise(r => setTimeout(r, 0)); // 让出主线程以刷新画面
     }
   } catch (e) {

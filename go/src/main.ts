@@ -29,7 +29,7 @@ let autoPlaying = false;
 let autoTimer: number | undefined;
 let fastForwarding = false;
 let marking = false;
-let engine: 'rust' | 'ts' = 'ts';
+let engine: 'katago' | 'fallback' = 'fallback';
 
 /** AI 自动落子间隔的中文描述 */
 const stepLabel = () => (autoIntervalMs === 500 ? '半秒' : '1 秒');
@@ -165,8 +165,8 @@ function render(): void {
   capBlack.textContent = String(session.captures[BLACK]);
   capWhite.textContent = String(session.captures[WHITE]);
   if (engineTag) {
-    engineTag.textContent = engine === 'rust' ? 'Rust' : 'TS';
-    engineTag.className = `engine ${engine === 'rust' ? '' : 'ts'}`;
+    engineTag.textContent = engine === 'katago' ? 'KataGo' : '备用';
+    engineTag.className = `engine ${engine === 'katago' ? '' : 'ts'}`;
   }
   markDeadBtn.disabled = !session.over;
   markDeadBtn.textContent = marking ? '结束标记' : '标记死子';
@@ -435,7 +435,7 @@ async function fastForwardToEnd(): Promise<void> {
 
 showResultBtn.addEventListener('click', () => { void fastForwardToEnd(); });
 
-void detectBackend(true).then(ok => { engine = ok ? 'rust' : 'ts'; render(); });
+void detectBackend(true).then(ok => { engine = ok ? 'katago' : 'fallback'; render(); });
 updateModeUI();
 render();
 void opposite;

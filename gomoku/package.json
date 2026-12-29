@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "五子棋人机对战：HTML/TS 前端 + 零依赖 Rust 后端 + 强化学习自对弈训练",
+  "description": "五子棋人机对战：HTML/TS 前端 + 零依赖 Rust 后端 + 朴素棋型启发式搜索",
   "scripts": {
     "build": "node scripts/build.mjs",
     "watch": "node scripts/build.mjs --watch",
@@ -12,11 +12,8 @@
     "test:rust": "cargo test --release --manifest-path rust/Cargo.toml",
     "build:rust": "cargo build --release --manifest-path rust/Cargo.toml",
     "test:all": "npm run typecheck && npm test && npm run test:rust",
-    "backend": "cargo run --release --manifest-path rust/Cargo.toml -- serve --port 18082 --weights models/rl-weights.json",
-    "train": "cargo run --release --manifest-path rust/Cargo.toml -- train --games 10000 --init default --out models/rl-weights.json",
-    "train:scratch": "cargo run --release --manifest-path rust/Cargo.toml -- train --games 1200 --init zero --out models/rl-weights.json",
-    "train:quick": "cargo run --release --manifest-path rust/Cargo.toml -- train --games 400 --init default --out models/rl-weights.json",
-    "train:nnue": "cargo run --release --manifest-path rust/Cargo.toml -- train-nnue --games 200 --out models/rl-weights.json",
+    "backend": "cargo run --release --manifest-path rust/Cargo.toml -- serve --port 18082",
+    "move": "cargo run --release --manifest-path rust/Cargo.toml -- move --moves 112,113",
     "serve": "npm run build && npm run backend"
   },
   "devDependencies": {

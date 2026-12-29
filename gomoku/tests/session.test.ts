@@ -29,14 +29,14 @@ describe('对局流程', () => {
     expect(undoCount(WHITE, 1, false, null)).toBe(1);
   });
 
-  it('胜负文案标明玩家或 AI', () => {
-    expect(winnerLabel(BLACK, BLACK)).toBe('黑棋（你）获胜');
-    expect(winnerLabel(WHITE, BLACK)).toBe('白棋（AI）获胜');
+  it('胜负文案只写胜方颜色，不带「你 / AI」括号', () => {
+    expect(winnerLabel(BLACK, BLACK)).toBe('黑棋获胜');
+    expect(winnerLabel(WHITE, BLACK)).toBe('白棋获胜');
     expect(winnerLabel(0, WHITE)).toBe('和棋：棋盘已满');
   });
 
   it('AI 对战结果摘要含胜方与手数', () => {
-    expect(resultSummary(BLACK, 45)).toBe('黑棋（AI）获胜 · 共 45 手');
+    expect(resultSummary(BLACK, 45)).toBe('黑棋获胜 · 共 45 手');
     expect(resultSummary(WHITE, 60)).toContain('白棋');
     expect(resultSummary(0, 225)).toContain('和棋');
   });

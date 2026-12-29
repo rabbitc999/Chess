@@ -9,6 +9,7 @@ node_modules/
 # 前端 dist/ 是随仓库提供的预构建产物，供直接打开页面使用，故不忽略
 
 # 日志与运行时文件
+**/gtp_logs/
 *.log
 npm-debug.log*
 yarn-debug.log*

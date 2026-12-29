@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-const PORT = Number(process.env.GO_PORT || 8082);
+const PORT = Number(process.env.GO_PORT || 18084);
 const BACKEND_PORT = 18083;
 const NO_RUST = process.argv.includes('--no-rust');
 const NO_OPEN = process.argv.includes('--no-open');
@@ -67,8 +67,7 @@ async function startBackend() {
       log('后端编译失败，将使用浏览器内置引擎'); return null;
     }
   }
-  const child = spawn(exe, ['serve', '--port', String(BACKEND_PORT), '--weights',
-    path.join(ROOT, 'models', 'rl-weights.json')], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(exe, ['serve', '--port', String(BACKEND_PORT)], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
   child.stdout.on('data', d => process.stdout.write(`[后端] ${d}`));
   child.stderr.on('data', d => process.stderr.write(`[后端] ${d}`));
   for (let i = 0; i < 30; i++) {
@@ -97,7 +96,19 @@ function startStaticServer() {
     } catch { res.writeHead(404); res.end('404 Not Found'); }
   });
   server.on('error', e => { log(e.code === 'EADDRINUSE' ? `端口 ${PORT} 已被占用` : e.message); process.exit(1); });
-  server.listen(PORT, () => {
+  // 仅绑定回环地址，并在打开浏览器前确认该端口返回的确实是本页面，避免被其他本地服务抢占
+  server.listen(PORT, '127.0.0.1', async () => {
+    try {
+      const res = await fetch(`http://127.0.0.1:${PORT}/`, { signal: AbortSignal.timeout(1500) });
+      const html = await res.text();
+      if (!res.ok || !html.includes('<title>围棋</title>')) {
+        log(`端口 ${PORT} 已被其他服务占用，请设置 GO_PORT 换一个端口`);
+        process.exit(1);
+      }
+    } catch (e) {
+      log(`无法验证本地页面（${e.message}），请设置 GO_PORT 换一个端口`);
+      process.exit(1);
+    }
     log(`页面已就绪：http://127.0.0.1:${PORT}`);
     if (!NO_OPEN) {
       const args = process.platform === 'win32' ? ['/c', 'start', '""', `http://127.0.0.1:${PORT}`]

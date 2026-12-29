@@ -1,20 +1,28 @@
 import { describe, expect, it } from 'vitest';
-import { WEIGHTS } from '../src/ai.js';
-import { emptyBoard, evaluate, extractOne, localSearch } from '../src/engine.js';
+import {
+  BEAM_WIDTH,
+  MATE,
+  SEARCH_DEPTH,
+  candidates,
+  emptyBoard,
+  evaluate,
+  localSearch,
+  pointScore,
+} from '../src/engine.js';
 import { BLACK, WHITE, idx } from '../src/types.js';
 
-// 线性评估、特征提取与搜索行为的单元测试
-describe('评估与搜索', () => {
-  it('权重包含 16 维且五连权重最高', () => {
-    expect(WEIGHTS.length).toBe(16);
-    expect(WEIGHTS[0]).toBeGreaterThan(WEIGHTS[1]);
-    expect(WEIGHTS[8]).toBeLessThan(0);
+// 朴素棋型评估与搜索行为的单元测试
+describe('朴素棋型评估与搜索', () => {
+  it('空棋盘评估为 0，棋型分档单调递增', () => {
+    expect(evaluate(emptyBoard(), BLACK)).toBe(0);
+    expect(SEARCH_DEPTH).toBe(3);
+    expect(BEAM_WIDTH).toBe(8);
   });
 
-  it('五连会被特征提取识别', () => {
+  it('五连会被窗口评估识别', () => {
     const b = emptyBoard();
     for (let c = 3; c < 8; c++) b[idx(7, c)] = BLACK;
-    expect(extractOne(b, BLACK)[0]).toBeGreaterThanOrEqual(1);
+    expect(evaluate(b, BLACK)).toBeGreaterThan(100000);
   });
 
   it('活四评估高于被堵的四连', () => {
@@ -22,56 +30,59 @@ describe('评估与搜索', () => {
     for (let c = 5; c < 9; c++) open[idx(7, c)] = BLACK;
     const blocked = open.slice();
     blocked[idx(7, 4)] = WHITE;
-    expect(evaluate(open, BLACK, WEIGHTS)).toBeGreaterThan(evaluate(blocked, BLACK, WEIGHTS));
+    expect(evaluate(open, BLACK)).toBeGreaterThan(evaluate(blocked, BLACK));
+  });
+
+  it('落点价值偏向天元，且成五点远高于普通点', () => {
+    const b = emptyBoard();
+    expect(pointScore(b, idx(7, 7), BLACK)).toBeGreaterThan(pointScore(b, idx(0, 0), BLACK));
+    for (let c = 5; c < 9; c++) b[idx(7, c)] = BLACK;
+    expect(pointScore(b, idx(7, 9), BLACK)).toBeGreaterThan(pointScore(b, idx(2, 2), BLACK));
   });
 
   it('搜索会立即成五', () => {
     const b = emptyBoard();
-    // 黑棋横向四连(5..8)，两端 7,4 / 7,9 任一成五即胜
     for (let c = 5; c < 9; c++) b[idx(7, c)] = BLACK;
     b[idx(2, 2)] = WHITE;
     b[idx(2, 3)] = WHITE;
-    const r = localSearch(b, BLACK, WEIGHTS, 2, 0);
+    const r = localSearch(b, BLACK);
     expect(r.pos === idx(7, 4) || r.pos === idx(7, 9)).toBe(true);
+    expect(r.score).toBe(MATE);
   });
 
   it('搜索会封堵立即成五', () => {
     const b = emptyBoard();
     for (let c = 5; c < 9; c++) b[idx(7, c)] = WHITE;
     b[idx(2, 2)] = BLACK;
-    const r = localSearch(b, BLACK, WEIGHTS, 2, 0);
+    const r = localSearch(b, BLACK);
     expect(r.pos === idx(7, 4) || r.pos === idx(7, 9)).toBe(true);
   });
 
-  it('开局落点位于中心区域', () => {
-    const r = localSearch(emptyBoard(), BLACK, WEIGHTS, 2, 0);
+  it('开局落点位于天元，且与 Rust 后端给出相同分数与节点数', () => {
+    const r = localSearch(emptyBoard(), BLACK, { forbidden: true });
     expect(r.pos).toBe(idx(7, 7));
+    expect(r.score).toBe(92);
+    expect(r.nodes).toBe(24);
+    expect(r.depth).toBe(SEARCH_DEPTH);
   });
 
-  it('无噪声：任意种子与噪声参数都给出同一确定性走法', () => {
+  it('确定性：同一局面多次搜索给出同一走法，且不改动棋盘', () => {
     const b = emptyBoard();
     b[idx(7, 7)] = BLACK;
     b[idx(7, 8)] = WHITE;
-    const a = localSearch(b, BLACK, WEIGHTS, 1, 1.0, 123);
-    const again = localSearch(b, BLACK, WEIGHTS, 1, 0.0, 999);
-    expect(a.pos).toBe(again.pos); // 噪声/种子被忽略，始终取最优
+    const snap = b.slice();
+    const a = localSearch(b, BLACK);
+    const again = localSearch(b, BLACK);
+    expect(Array.from(b)).toEqual(Array.from(snap));
+    expect(a.pos).toBe(again.pos);
+    expect(a.score).toBe(again.score);
   });
 
-  it('无节奏限制：立即成五不受手数门槛影响', () => {
+  it('启用禁手时黑方禁手点不会进入候选或成为落点', () => {
     const b = emptyBoard();
-    for (let c = 5; c < 9; c++) b[idx(7, c)] = BLACK;
-    b[idx(2, 2)] = WHITE;
-    const early = localSearch(b, BLACK, WEIGHTS, 2, 0, 1, {
-      aiOnly: true, ply: 10, minWinPly: 50, targetWinPly: 80,
-    });
-    expect(early.pos === idx(7, 4) || early.pos === idx(7, 9)).toBe(true);
-  });
-
-  it('零噪声时种子不影响走法（确定性最优）', () => {
-    const b = emptyBoard();
-    b[idx(7, 7)] = BLACK;
-    const a = localSearch(b, BLACK, WEIGHTS, 2, 0, 111);
-    const z = localSearch(b, BLACK, WEIGHTS, 2, 0, 999);
-    expect(a.pos).toBe(z.pos);
+    for (let c = 3; c < 8; c++) b[idx(7, c)] = BLACK;
+    expect(candidates(b, BLACK, 20, true)).not.toContain(idx(7, 8));
+    const r = localSearch(b, BLACK, { forbidden: true });
+    expect(r.pos).not.toBe(idx(7, 8));
   });
 });

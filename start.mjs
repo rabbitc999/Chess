@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-const PORT = Number(process.env.CHESS_PORT || 8080);
+const PORT = Number(process.env.CHESS_PORT || 18080);
 const NO_RUST = process.argv.includes('--no-rust');
 const NO_OPEN = process.argv.includes('--no-open');
 
@@ -85,8 +85,8 @@ async function startBackend(game) {
   if (NO_RUST) return null;
   const exe = await ensureBackendBinary(game);
   if (!exe) return null;
-  const weights = path.join(ROOT, game.key, 'models', 'rl-weights.json');
-  const child = spawn(exe, ['serve', '--port', String(game.port), '--weights', weights], {
+  const args = ['serve', '--port', String(game.port)];
+  const child = spawn(exe, args, {
     cwd: ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -130,7 +130,19 @@ function startStaticServer() {
     } else log('静态服务器错误:', e.message);
     process.exit(1);
   });
-  server.listen(PORT, () => {
+  // 仅绑定回环地址，并在打开浏览器前确认该端口返回的确实是本页面，避免被其他本地服务抢占
+  server.listen(PORT, '127.0.0.1', async () => {
+    try {
+      const res = await fetch(`http://127.0.0.1:${PORT}/`, { signal: AbortSignal.timeout(1500) });
+      const html = await res.text();
+      if (!res.ok || !html.includes('<title>中国象棋 / 五子棋 / 围棋</title>')) {
+        log(`端口 ${PORT} 已被其他服务占用，请设置 CHESS_PORT 换一个端口`);
+        process.exit(1);
+      }
+    } catch (e) {
+      log(`无法验证本地页面（${e.message}），请设置 CHESS_PORT 换一个端口`);
+      process.exit(1);
+    }
     log(`页面已就绪：http://127.0.0.1:${PORT}`);
     log('按 Ctrl+C 停止（会同时关闭三个后端）');
     if (!NO_OPEN) openBrowser(`http://127.0.0.1:${PORT}`);

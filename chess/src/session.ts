@@ -30,17 +30,17 @@ export function undoCount(player: Color | null, historyLength: number, finished:
 const colorName = (c: Color): string => (c === RED ? '红方' : '黑方');
 
 /**
- * 胜负文案：player 为 null 表示 AI 对战（双方都是 AI），此时获胜方统一写「AI」。
+ * 胜负文案：只写胜方颜色与结束原因，不再用括号标注「你 / AI」。
  * reason 里 stalemate 译作困毙、checkmate 译作将死、limit 为步数上限裁决。
  * @param winner 胜方；null 为和棋
- * @param player 玩家执子颜色；null 表示 AI 对战
+ * @param player 玩家执子颜色（保留参数以兼容调用方，文案不再使用）
  * @param reason 结束原因代码
  * @returns 展示在状态栏的中文文案
  */
 export function winnerLabel(winner: Color | null, player: Color | null, reason: string): string {
+  void player;
   if (winner === null) return reason === 'draw' ? '和棋（自然限着）' : '和棋';
-  const who = player === null ? 'AI' : winner === player ? '你' : 'AI';
   const how = reason === 'stalemate' ? '困毙' : reason === 'checkmate' ? '将死'
     : reason === 'limit' ? '步数上限裁决' : '';
-  return `${colorName(winner)}（${who}）获胜${how ? ` · ${how}` : ''}`;
+  return `${colorName(winner)}获胜${how ? ` · ${how}` : ''}`;
 }

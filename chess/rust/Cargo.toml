@@ -2,7 +2,7 @@
 name = "xiangqi-backend"
 version = "1.0.0"
 edition = "2021"
-description = "中国象棋后端：规则引擎 / 搜索 / 强化学习自对弈训练 / HTTP 服务"
+description = "中国象棋后端：规则引擎 / FC 原版老头难度 AI / HTTP 服务"
 
 # 刻意不使用任何第三方 crate：cargo build 无需联网下载依赖
 [dependencies]

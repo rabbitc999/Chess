@@ -1,9 +1,9 @@
 {
-  "name": "xiangqi-rl-ai",
+  "name": "xiangqi-fc-ai",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "中国象棋人机对战（HTML + TypeScript + npm 前端，Rust 后端 / 强化学习训练）",
+  "description": "中国象棋人机对战（HTML + TypeScript + Rust，FC《中国象棋》原版老头难度 AI）",
   "scripts": {
     "build": "esbuild src/main.ts --bundle --outfile=dist/app.js --target=es2020 --format=iife",
     "watch": "esbuild src/main.ts --bundle --outfile=dist/app.js --target=es2020 --format=iife --watch",
@@ -13,12 +13,10 @@
     "build:rust": "cargo build --release --manifest-path rust/Cargo.toml",
     "test:rust": "cargo test --release --manifest-path rust/Cargo.toml",
     "test:all": "npm run typecheck && npm test && npm run test:rust",
-    "train": "cargo run --release --manifest-path rust/Cargo.toml -- train --games 1500 --init zero --out models/rl-weights.json",
-    "train:quick": "cargo run --release --manifest-path rust/Cargo.toml -- train --games 200 --init zero --out models/rl-weights.json",
-    "train:nnue": "cargo run --release --manifest-path rust/Cargo.toml -- train-nnue --games 150 --out models/rl-weights.json",
     "backend": "cargo run --release --manifest-path rust/Cargo.toml -- serve --port 18081",
     "simulate": "cargo run --release --manifest-path rust/Cargo.toml -- simulate --games 150",
-    "simulate:ts": "tsx scripts/simulate.ts 60"
+    "bench": "cargo run --release --manifest-path rust/Cargo.toml -- bench",
+    "selftest": "cargo run --release --manifest-path rust/Cargo.toml -- selftest"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

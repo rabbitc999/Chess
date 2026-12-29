@@ -52,38 +52,6 @@ impl Move {
     pub fn col(&self) -> usize { self.pos % N }
 }
 
-/// 确定性伪随机数（xorshift64*），训练与搜索可复现
-pub struct Rng {
-    s: u64,
-}
-
-impl Rng {
-    /// 用种子构造随机数发生器；种子为 0 时替换成黄金比例常数避免退化
-    pub fn new(seed: u64) -> Self {
-        Rng { s: if seed == 0 { 0x9E3779B97F4A7C15 } else { seed } }
-    }
-
-    /// xorshift64*：推进一步状态并返回一个 64 位伪随机数
-    pub fn next(&mut self) -> u64 {
-        let mut x = self.s;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.s = x;
-        x.wrapping_mul(0x2545F4914F6CDD1D)
-    }
-
-    /// 返回 [0,1) 区间的均匀随机浮点数（取高 53 位除以 2^53）
-    pub fn unit(&mut self) -> f64 {
-        (self.next() >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    /// 返回 [0,n) 区间的均匀随机整数；n 为 0 时返回 0
-    pub fn below(&mut self, n: usize) -> usize {
-        if n == 0 { 0 } else { (self.next() % n as u64) as usize }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,13 +63,5 @@ mod tests {
             let (r, c) = rc(p);
             assert_eq!(idx(r, c), p);
         }
-    }
-
-    /// 同一 seed 的随机序列必须完全一致，保证训练/搜索可复现
-    #[test]
-    fn rng_is_deterministic() {
-        let mut a = Rng::new(42);
-        let mut b = Rng::new(42);
-        for _ in 0..10 { assert_eq!(a.next(), b.next()); }
     }
 }

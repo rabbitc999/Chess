@@ -1,97 +1,99 @@
 import { describe, expect, it } from 'vitest';
+import {
+  chooseMoveSync,
+  DEFAULT_DIFFICULTY,
+  DIFFICULTY_DEPTH,
+  DIFFICULTY_LABEL,
+  normalizeDifficulty,
+} from '../src/ai';
 import { doMove, fromFen, initialBoard, toFen, undoMove } from '../src/board';
-import { chooseMoveSync, trainedWeights, SEARCH_DEPTH } from '../src/ai';
-import { DEFAULT_WEIGHTS, evaluateRed, evaluateForSide, extractFeatures, PST } from '../src/evaluation';
 import { legalMoves } from '../src/moves';
-import { Engine, hashBoard, MATE } from '../src/search';
+import { fcSquareToSquare, squareToFcSquare, txcEvaluate, txcFromFen, txcGenerate, txcSearch } from '../src/txc';
 import { BLACK, RED, rc } from '../src/types';
 
-/** 测试辅助：只取 FEN 的棋盘部分，忽略走方。 */
+const START_FEN = 'rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w';
 const fb = (fen: string) => fromFen(fen).board;
 
-describe('评估器', () => {
-  /** 对称局面的 14 维特征应全为 0，红方评估也应接近 0。 */
-  it('开局特征完全对称，红方评估为 0', () => {
-    const f = extractFeatures(initialBoard());
-    expect(f.length).toBe(14);
-    for (const x of f) expect(Math.abs(x)).toBeLessThan(1e-9);
-    expect(evaluateRed(initialBoard(), DEFAULT_WEIGHTS)).toBeCloseTo(0, 9);
+describe('FC 原版坐标与难度档位', () => {
+  it('FC 坐标与项目坐标互转可逆，开局炮位映射正确', () => {
+    for (let sq = 0; sq < 90; sq++) expect(fcSquareToSquare(squareToFcSquare(sq))).toBe(sq);
+    // FC 红炮 h2 = file 7 rank 2，对应项目 row 7 col 7
+    expect(fcSquareToSquare(7 * 12 + 2)).toBe(rc(7, 7));
+    expect(squareToFcSquare(rc(7, 7))).toBe(7 * 12 + 2);
   });
 
-  /** 单方面多一车时应显著占优，且黑方视角分数恰好为红方相反数。 */
-  it('多一个车的局面红方明显占优，黑方视角取反', () => {
-    const b = fb('4k4/9/9/9/9/9/9/9/9/4K4 w');
-    b[rc(5, 0)] = 5;
-    expect(evaluateRed(b, DEFAULT_WEIGHTS)).toBeGreaterThan(0.3);
-    expect(evaluateForSide(b, DEFAULT_WEIGHTS, RED)).toBeGreaterThan(300);
-    expect(evaluateForSide(b, DEFAULT_WEIGHTS, BLACK)).toBeLessThan(-300);
+  it('菜单档位小孩/大人/老头对应 2/3/4 层，默认老头', () => {
+    expect(DIFFICULTY_DEPTH).toEqual({ child: 2, adult: 3, oldman: 4 });
+    expect(DEFAULT_DIFFICULTY).toBe('oldman');
+    expect(DIFFICULTY_LABEL.oldman).toBe('老头');
+    expect(normalizeDifficulty('child')).toBe('child');
+    expect(normalizeDifficulty(undefined)).toBe('oldman');
+    expect(normalizeDifficulty('unknown')).toBe('oldman');
   });
 
-  /** 校验位置表与训练权重的结构（8 个类型项、兵价值为正）。 */
-  it('PST 表尺寸正确且训练权重结构合法', () => {
-    expect(PST.length).toBe(8);
-    expect(PST[7].length).toBe(90);
-    const w = trainedWeights();
-    expect(w.material.length).toBe(8);
-    expect(w.pst.length).toBe(8);
-    expect(w.material[5]).toBeGreaterThan(0);
+  it('FC 初始局面有 44 个合法走法，评分对称', () => {
+    expect(txcGenerate(txcFromFen(START_FEN)).length).toBe(44);
+    expect(txcEvaluate(txcFromFen(START_FEN))).toBe(0);
+    expect(legalMoves(initialBoard(), RED).length).toBe(44);
+    expect(legalMoves(initialBoard(), BLACK).length).toBe(44);
   });
 });
 
-describe('搜索与 AI 难度', () => {
-  /** 同一局面哈希稳定、换手改变哈希、走子后改变，且撤销后恢复。 */
-  it('Zobrist 哈希对称且走子后改变', () => {
+describe('FC 原版搜索对照', () => {
+  /** 与 FC《中国象棋》原版引擎 txc.exe 的初始局面逐节点一致：h2e2，分数 0，18644 节点。 */
+  it('老头难度（4 层）与 FC 原版最优着法、分数、节点数完全一致', () => {
+    const r = txcSearch(txcFromFen(START_FEN), 4);
+    expect(r.move.from).toBe(7 * 12 + 2);
+    expect(r.move.to).toBe(4 * 12 + 2);
+    expect(r.score).toBe(0);
+    expect(r.depth).toBe(4);
+    expect(r.nodes).toBe(18644);
+  });
+
+  it('1~3 层搜索亦与原版逐节点一致', () => {
+    const expected = [
+      { depth: 1, score: 10, nodes: 78 },
+      { depth: 2, score: 0, nodes: 459 },
+      { depth: 3, score: 10, nodes: 2762 },
+    ];
+    for (const e of expected) {
+      const r = txcSearch(txcFromFen(START_FEN), e.depth);
+      expect(r.score).toBe(e.score);
+      expect(r.nodes).toBe(e.nodes);
+      expect(r.move.from).toBe(7 * 12 + 2);
+      expect(r.move.to).toBe(4 * 12 + 2);
+    }
+  });
+
+  it('浏览器选点接口默认老头难度并返回红炮 h2 平 e2', () => {
+    const mv = chooseMoveSync(initialBoard(), RED);
+    expect(mv.from).toBe(rc(7, 7));
+    expect(mv.to).toBe(rc(7, 4));
+    expect(legalMoves(initialBoard(), RED).some(m => m.from === mv.from && m.to === mv.to)).toBe(true);
+  });
+
+  it('各档位选点均返回合法走法', () => {
     const b = initialBoard();
-    const h0 = hashBoard(b, RED);
-    expect(h0).toBe(hashBoard(b, RED));
-    expect(h0).not.toBe(hashBoard(b, BLACK));
-    const captured = b[rc(5, 0)];
-    b[rc(5, 0)] = b[rc(6, 0)]; b[rc(6, 0)] = 0;
-    expect(hashBoard(b, RED)).not.toBe(h0);
-    b[rc(6, 0)] = b[rc(5, 0)]; b[rc(5, 0)] = captured;
-    expect(hashBoard(b, RED)).toBe(h0);
+    for (const d of ['child', 'adult', 'oldman'] as const) {
+      const mv = chooseMoveSync(b, RED, d);
+      expect(legalMoves(b, RED).some(m => m.from === mv.from && m.to === mv.to)).toBe(true);
+    }
   });
+});
 
-  /** 固定搜索深度常量，确认没有难度分档。 */
-  it('统一使用最强搜索（无难度分档）', () => {
-    expect(SEARCH_DEPTH).toBe(5);
-  });
-
-  /** 搜索返回的走法必须在合法走法列表中，且统计到了搜索节点。 */
-  it('搜索引擎返回合法走法', () => {
-    const b = initialBoard();
-    const engine = new Engine(trainedWeights());
-    const res = engine.search(b, RED, { weights: trainedWeights(), maxDepth: 2 });
-    expect(legalMoves(b, RED).some(m => m.from === res.move.from && m.to === res.move.to)).toBe(true);
-    expect(res.nodes).toBeGreaterThan(0);
-    expect(MATE).toBe(100000);
-  });
-
-  /** 基本战术检查：白送的车应被同步选点逻辑吃掉。 */
-  it('困难 AI 会吃掉白送的黑车', () => {
-    // 红车 (5,0) 可直行吃掉 (5,4) 的黑车
+describe('战术与规则回归', () => {
+  /** 白送的车应被 FC 搜索吃掉。 */
+  it('老头 AI 会吃掉白送的黑车', () => {
     const b = fb('4k4/9/9/9/9/R3r4/9/9/9/3K5 w');
-    const legal = legalMoves(b, RED);
-    const capture = legal.find(m => m.from === rc(5, 0) && m.to === rc(5, 4));
+    const capture = legalMoves(b, RED).find(m => m.from === rc(5, 0) && m.to === rc(5, 4));
     expect(capture).toBeDefined();
     const mv = chooseMoveSync(b, RED);
     expect(mv.from).toBe(capture!.from);
     expect(mv.to).toBe(capture!.to);
   });
 
-  /** 双车杀局面下，搜索应返回合法着法且识别出将死。 */
-  it('搜索能识别一步将死并给出杀着', () => {
-    // 红方双车，黑将被困；搜索应给出高分杀棋
+  it('一步将死局面能选出将死着法', () => {
     const b = fb('R3k4/3R5/9/9/9/9/9/9/9/3K5 w');
-    const engine = new Engine(trainedWeights());
-    const res = engine.search(b, RED, { weights: trainedWeights(), maxDepth: 2 });
-    expect(legalMoves(b, RED).some(m => m.from === res.move.from && m.to === res.move.to)).toBe(true);
-  });
-
-  /** 枚举所有一步杀着，确认搜索在无节奏限制时确实会选中其中之一。 */
-  it('无节奏限制时搜索可正常选择将死着法', () => {
-    const b = fromFen('R3k4/3R5/9/9/9/9/9/9/9/3K5 w').board;
-    const w = trainedWeights();
     const mates = legalMoves(b, RED).filter(m => {
       const c = doMove(b, m);
       const dead = legalMoves(b, BLACK).length === 0;
@@ -99,20 +101,11 @@ describe('搜索与 AI 难度', () => {
       return dead;
     });
     expect(mates.length).toBeGreaterThan(0);
-    const matesKey = new Set(mates.map(m => `${m.from}->${m.to}`));
-    const r = new Engine(w).search(b.slice(), RED, { weights: w, maxDepth: 2 });
-    expect(matesKey.has(`${r.move.from}->${r.move.to}`)).toBe(true);
-  });
-
-  /** 同步选点接口在初始局面也必须返回合法走法。 */
-  it('chooseMoveSync 返回合法走法', () => {
-    const b = initialBoard();
     const mv = chooseMoveSync(b, RED);
-    expect(legalMoves(b, RED).some(m => m.from === mv.from && m.to === mv.to)).toBe(true);
+    expect(mates.some(m => m.from === mv.from && m.to === mv.to)).toBe(true);
   });
 
-  /** 锁定前端 FEN 输出格式，保证与 Rust 后端解析协议一致。 */
   it('FEN 与后端通信格式一致', () => {
-    expect(toFen(initialBoard(), RED)).toBe('rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w');
+    expect(toFen(initialBoard(), RED)).toBe(START_FEN);
   });
 });

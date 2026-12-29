@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "棋类人机对战合集：中国象棋 + 五子棋 + 围棋（HTML/TS 前端、Rust 后端、自对弈强化学习训练）",
+  "description": "棋类人机对战合集：中国象棋（FC 原版老头难度 AI）+ 五子棋 + 围棋（HTML/TS 前端、Rust 后端）",
   "scripts": {
     "start": "node start.mjs",
     "build": "npm --prefix chess run build && npm --prefix gomoku run build && npm --prefix go run build",
@@ -21,11 +21,8 @@
     "backend:chess": "npm --prefix chess run backend",
     "backend:gomoku": "npm --prefix gomoku run backend",
     "backend:go": "npm --prefix go run backend",
-    "train:chess": "npm --prefix chess run train",
-    "train:gomoku": "npm --prefix gomoku run train",
-    "train:go": "npm --prefix go run train",
+    "move:gomoku": "npm --prefix gomoku run move",
     "simulate:chess": "npm --prefix chess run simulate",
-    "simulate:gomoku": "npm --prefix gomoku run simulate",
     "simulate:go": "npm --prefix go run simulate"
   },
   "devDependencies": {
