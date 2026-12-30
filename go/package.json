@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "围棋人机对战：HTML/TS 前端 + Rust 后端 + KataGo g170 自对弈强化学习权重与 PUCT MCTS",
+  "description": "围棋人机对战：HTML/TS 前端 + Rust 后端 + 手工规则与棋形模式匹配",
   "scripts": {
     "build": "node scripts/build.mjs",
     "watch": "node scripts/build.mjs --watch",

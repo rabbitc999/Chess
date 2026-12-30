@@ -1,4 +1,4 @@
-//! 极简 HTTP JSON 服务（零第三方 crate），供前端调用 KataGo 围棋 AI
+//! 极简 HTTP JSON 服务（零第三方 crate），供前端调用手工棋形围棋 AI
 //!
 //! 提供 GET /health 探活、POST /move 选点与 OPTIONS 预检。
 //! 请求头、正文与 JSON 字段的解析全部使用非 panic 路径，畸形输入只会返回 4xx 响应。
@@ -6,7 +6,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use crate::engine::play_move;
-use crate::katago::KatagoEngine;
+use crate::heuristic::choose_heuristic_move;
 use crate::types::*;
 
 /// 单个请求体允许的最大字节数（1 MiB），同时防止 Content-Length 过大导致加法溢出。
@@ -63,26 +63,20 @@ fn response(status: &str, body: &str) -> Vec<u8> {
     ).into_bytes()
 }
 
-/// 处理 /move 请求：解析棋盘后交给 KataGo GTP 搜索，并额外返回 row/col 便于前端展示。
-fn handle_move(body: &str, engine: &KatagoEngine) -> String {
+/// 处理 /move 请求：解析棋盘后交给手工棋形引擎选点，并额外返回 row/col 便于前端展示。
+fn handle_move(body: &str) -> String {
     let (board, side) = match board_from_request(body) {
         Some(x) => x,
         None => return "{\"error\":\"invalid board: need 361 cells or moves array\"}".into(),
     };
     let started = std::time::Instant::now();
-    match engine.genmove(&board, side) {
-        Ok((pos, gtp)) => {
-            let (row, col) = if pos == PASS { (0, 0) } else { rc(pos.max(0) as usize) };
-            format!(
-                "{{\"pos\":{},\"row\":{},\"col\":{},\"gtp\":\"{}\",\"score\":0,\"nodes\":0,\"ms\":{},\"engine\":\"katago\"}}",
-                pos, row, col, gtp, started.elapsed().as_millis()
-            )
-        }
-        Err(e) => format!("{{\"error\":\"{}\"}}", escape(&e)),
-    }
+    let result = choose_heuristic_move(&board, side);
+    let (row, col) = if result.pos == PASS { (0, 0) } else { rc(result.pos.max(0) as usize) };
+    format!(
+        "{{\"pos\":{},\"row\":{},\"col\":{},\"score\":{},\"nodes\":{},\"ms\":{},\"engine\":\"heuristic\"}}",
+        result.pos, row, col, result.score, result.nodes, started.elapsed().as_millis()
+    )
 }
-
-fn escape(s: &str) -> String { s.replace('\\', "\\\\").replace('"', "\\\"") }
 
 /// 在字节流中查找子串位置，用于定位 HTTP 头尾分隔符 `\r\n\r\n`。
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -92,15 +86,8 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// 启动 HTTP 服务（阻塞），只监听本机回环地址。
 /// 协议：GET /health 探活；POST /move 选点；OPTIONS 预检；其余返回 404。
-pub fn serve(port: u16, exe: &str, model: &str, config: &str) -> std::io::Result<()> {
-    let engine = match KatagoEngine::start(exe, model, config) {
-        Ok(e) => e,
-        Err(e) => {
-            eprintln!("[HTTP] KataGo 启动失败: {}（exe={}, model={}, config={}）", e, exe, model, config);
-            return Err(e);
-        }
-    };
-    println!("[HTTP] 已装载 KataGo + g170 b6c96 自对弈强化学习权重（PUCT MCTS）");
+pub fn serve(port: u16) -> std::io::Result<()> {
+    println!("[HTTP] 已装载围棋手工棋形引擎（战术手顺 + 棋形模式匹配，无强化学习）");
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     println!("[HTTP] 围棋 AI 服务已启动: http://127.0.0.1:{}/health", port);
     println!("[HTTP] POST /move {{\"board\":[361 ints],\"side\":1|\"2\"}}");
@@ -146,9 +133,9 @@ pub fn serve(port: u16, exe: &str, model: &str, config: &str) -> std::io::Result
         let out = if header.starts_with("OPTIONS") {
             response("200 OK", "{}")
         } else if header.contains("GET /HEALTH") {
-            response("200 OK", "{\"status\":\"ok\",\"engine\":\"katago\",\"game\":\"go\",\"board\":19,\"model\":\"g170-b6c96\"}")
+            response("200 OK", "{\"status\":\"ok\",\"engine\":\"heuristic\",\"game\":\"go\",\"board\":19}")
         } else if header.contains("POST /MOVE") {
-            response("200 OK", &handle_move(&body, &engine))
+            response("200 OK", &handle_move(&body))
         } else {
             response("404 Not Found", "{\"error\":\"not found\"}")
         };

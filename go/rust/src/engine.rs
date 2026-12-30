@@ -216,8 +216,8 @@ pub fn features(board: &[i32], side: i32, pos: usize, res: &PlayResult) -> [f64;
     base_features(board, side, pos, res, lead)
 }
 
-/// 训练用的轻量特征：用子数差近似局面领先，避免每步做全域数子
-/// 自对弈采样需要极高吞吐，牺牲少量精度换取速度。
+/// 轻量局面特征：用子数差近似局面领先，避免每步做全域数子
+/// 牺牲少量精度换取速度。
 /// # Arguments
 /// * `board` - 落子前棋盘
 /// * `side` - 落子方

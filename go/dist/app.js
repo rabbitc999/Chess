@@ -151,6 +151,177 @@
     return out;
   }
 
+  // src/heuristic.ts
+  var STAR_POINTS = /* @__PURE__ */ new Set([3 * N + 3, 3 * N + 15, 15 * N + 3, 15 * N + 15, 9 * N + 9]);
+  var KOMOKU = /* @__PURE__ */ new Set([
+    2 * N + 3,
+    3 * N + 2,
+    2 * N + 15,
+    3 * N + 16,
+    15 * N + 2,
+    16 * N + 3,
+    15 * N + 16,
+    16 * N + 15
+  ]);
+  var AXIS_PATTERN_SCORE = {
+    FF: 14,
+    "F.": 5,
+    "..": 1,
+    FE: 2,
+    "E.": -3,
+    EE: -6
+  };
+  var ORTHOGONAL = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+  var DIAGONAL = [[-1, -1], [-1, 1], [1, -1], [1, 1]];
+  var KNIGHT = [
+    [-1, -2],
+    [-1, 2],
+    [1, -2],
+    [1, 2],
+    [-2, -1],
+    [-2, 1],
+    [2, -1],
+    [2, 1]
+  ];
+  function stoneAt(board, row, col) {
+    if (row < 0 || row >= N || col < 0 || col >= N) return -1;
+    return board[row * N + col];
+  }
+  function spacingScore(board, row, col, side) {
+    let adjacent = 0;
+    let nearby = 0;
+    let enemyAdjacent = 0;
+    for (let dr = -1; dr <= 1; ++dr) {
+      for (let dc = -1; dc <= 1; ++dc) {
+        if (dr === 0 && dc === 0) continue;
+        const stone = stoneAt(board, row + dr, col + dc);
+        if (stone === side) adjacent++;
+        else if (stone === opposite(side)) enemyAdjacent++;
+      }
+    }
+    for (let dr = -3; dr <= 3; ++dr) {
+      for (let dc = -3; dc <= 3; ++dc) {
+        if (Math.abs(dr) < 2 && Math.abs(dc) < 2) continue;
+        if (Math.abs(dr) > 3 || Math.abs(dc) > 3) continue;
+        if (stoneAt(board, row + dr, col + dc) === side) nearby++;
+      }
+    }
+    return adjacent * -3 + enemyAdjacent * -4 + Math.min(nearby, 4) * 3;
+  }
+  function shapeScore(board, row, col, side) {
+    let score = 0;
+    const axes = [
+      [[-1, 0], [1, 0]],
+      [[0, -1], [0, 1]],
+      [[-1, -1], [1, 1]],
+      [[-1, 1], [1, -1]]
+    ];
+    for (const [a, b] of axes) {
+      const encode = (dr, dc) => {
+        const stone = stoneAt(board, row + dr, col + dc);
+        if (stone < 0) return "X";
+        if (stone === EMPTY) return ".";
+        return stone === side ? "F" : "E";
+      };
+      const key = [encode(a[0], a[1]), encode(b[0], b[1])].sort().join("");
+      score += AXIS_PATTERN_SCORE[key] ?? 0;
+    }
+    for (const [dr, dc] of ORTHOGONAL) {
+      if (stoneAt(board, row + dr, col + dc) === EMPTY && stoneAt(board, row + dr * 2, col + dc * 2) === side) score += 8;
+      if (stoneAt(board, row + dr, col + dc) === EMPTY && stoneAt(board, row + dr * 2, col + dc * 2) === EMPTY && stoneAt(board, row + dr * 3, col + dc * 3) === side) score += 4;
+    }
+    let hasDiagonalFriend = false;
+    for (const [dr, dc] of DIAGONAL) {
+      if (stoneAt(board, row + dr, col + dc) === side) hasDiagonalFriend = true;
+    }
+    if (hasDiagonalFriend && ORTHOGONAL.every(([dr, dc]) => {
+      const stone = stoneAt(board, row + dr, col + dc);
+      return stone !== opposite(side);
+    })) score += 6;
+    for (const [dr, dc] of KNIGHT) {
+      if (stoneAt(board, row + dr, col + dc) === side) {
+        score += 4;
+        break;
+      }
+    }
+    return score;
+  }
+  function positionScore(pos) {
+    const [row, col] = rc(pos);
+    const edge = Math.min(row, col, N - 1 - row, N - 1 - col);
+    let score = edge === 0 ? -14 : edge === 1 ? -5 : edge === 2 ? 9 : edge === 3 ? 7 : 2;
+    const inCornerBand = (row <= 4 || row >= 14) && (col <= 4 || col >= 14);
+    if (inCornerBand) score += 5;
+    if (STAR_POINTS.has(pos)) score += 10;
+    if (KOMOKU.has(pos)) score += 7;
+    return score;
+  }
+  function tacticalScore(board, pos, side, result) {
+    const opp = opposite(side);
+    let score = 0;
+    if (result.captured.length > 0) score += 110 + (result.captured.length - 1) * 35;
+    const around = [];
+    if (pos >= N) around.push(pos - N);
+    if (pos + N < N * N) around.push(pos + N);
+    if (pos % N > 0) around.push(pos - 1);
+    if (pos % N < N - 1) around.push(pos + 1);
+    let atariEnemy = 0;
+    let savedFriend = 0;
+    const checked = /* @__PURE__ */ new Set();
+    for (const q of around) {
+      if (checked.has(q)) continue;
+      const before = groupAndLiberties(board, q);
+      for (const s of before.stones) checked.add(s);
+      if (board[q] === opp) {
+        const after = groupAndLiberties(result.board, q);
+        if (after.liberties.length === 1) atariEnemy++;
+      } else if (board[q] === side && before.liberties.length === 1) {
+        const after = groupAndLiberties(result.board, q);
+        if (after.liberties.length >= 2) savedFriend++;
+      }
+    }
+    score += Math.min(atariEnemy, 3) * 40 + Math.min(savedFriend, 3) * 55;
+    const own = groupAndLiberties(result.board, pos);
+    score += Math.min(own.liberties.length, 8) * 3;
+    if (own.liberties.length === 1 && result.captured.length === 0) score -= 40;
+    return score;
+  }
+  function boardHash(board, side) {
+    let hash = side === BLACK ? 2166136261 : 2166136262;
+    for (let p = 0; p < board.length; ++p) {
+      if (board[p] !== EMPTY) hash = Math.imul(hash ^ p + 1, 31) + board[p];
+    }
+    return hash >>> 0;
+  }
+  function candidatePoints(board) {
+    let stones = 0;
+    for (let p = 0; p < board.length; ++p) if (board[p] !== EMPTY) stones++;
+    if (stones < 6) {
+      const all = [];
+      for (let p = 0; p < board.length; ++p) if (board[p] === EMPTY) all.push(p);
+      return all;
+    }
+    return candidates(board);
+  }
+  function chooseHeuristicMove(board, side) {
+    const candidatesList = candidatePoints(board);
+    const scored = [];
+    for (const pos of candidatesList) {
+      const result = playMove(board, pos, side);
+      if (!result) continue;
+      const [row, col] = rc(pos);
+      const total = tacticalScore(board, pos, side, result) + shapeScore(board, row, col, side) + positionScore(pos) + spacingScore(board, row, col, side);
+      scored.push({ pos, score: total });
+    }
+    if (scored.length === 0) return { pos: PASS, score: 0, nodes: 0 };
+    scored.sort((a, b) => b.score - a.score || a.pos - b.pos);
+    const topScore = scored[0].score;
+    const mildChoices = scored.filter((item) => topScore - item.score <= 10).slice(0, 3);
+    const hash = boardHash(board, side);
+    const choice = mildChoices.length > 1 && hash % 5 === 0 ? mildChoices[(hash >>> 4) % mildChoices.length] : scored[0];
+    return { pos: choice.pos, score: choice.score, nodes: scored.length };
+  }
+
   // src/ai.ts
   var BACKEND_URL = "http://127.0.0.1:18083";
   var backendReady = null;
@@ -166,11 +337,11 @@
   }
   function chooseMoveSync(board, side) {
     const started = performance.now();
-    const list = candidates(board);
+    const result = chooseHeuristicMove(board, side);
     return {
-      pos: list.length ? list[0] : PASS,
-      score: 0,
-      nodes: list.length,
+      pos: result.pos,
+      score: result.score,
+      nodes: result.nodes,
       ms: performance.now() - started,
       engine: "fallback"
     };
@@ -193,8 +364,7 @@
         score: data.score ?? 0,
         nodes: data.nodes ?? 0,
         ms: data.ms ?? 0,
-        engine: "katago",
-        gtp: data.gtp
+        engine: "heuristic"
       };
     } catch {
       return fallback();
@@ -485,8 +655,8 @@
     capBlack.textContent = String(session.captures[BLACK]);
     capWhite.textContent = String(session.captures[WHITE]);
     if (engineTag) {
-      engineTag.textContent = engine === "katago" ? "KataGo" : "备用";
-      engineTag.className = `engine ${engine === "katago" ? "" : "ts"}`;
+      engineTag.textContent = engine === "heuristic" ? "手工棋形 · 后端" : "手工棋形 · 浏览器";
+      engineTag.className = `engine ${engine === "heuristic" ? "" : "ts"}`;
     }
     markDeadBtn.disabled = !session.over;
     markDeadBtn.textContent = marking ? "结束标记" : "标记死子";
@@ -740,14 +910,14 @@
         if (session.shouldAiPass()) {
           session.play(PASS);
           render();
-          if (session.over) break;
-          continue;
+        } else {
+          const result = await chooseMove(session.board, mover);
+          if (myGame !== gameId) return;
+          engine = result.engine;
+          if (session.play(result.pos)) session.play(PASS);
+          render();
         }
-        const result = await chooseMove(session.board, mover);
-        if (myGame !== gameId) return;
-        engine = result.engine;
-        if (session.play(result.pos)) session.play(PASS);
-        render();
+        if (myGame !== gameId || session.over) break;
         await new Promise((r) => setTimeout(r, 0));
       }
       if (myGame === gameId && session.over) finishGame();
@@ -762,7 +932,7 @@
     void fastForwardToEnd();
   });
   void detectBackend(true).then((ok) => {
-    engine = ok ? "katago" : "fallback";
+    engine = ok ? "heuristic" : "fallback";
     render();
   });
   updateModeUI();

@@ -29,7 +29,7 @@ let autoPlaying = false;
 let autoTimer: number | undefined;
 let fastForwarding = false;
 let marking = false;
-let engine: 'katago' | 'fallback' = 'fallback';
+let engine: 'heuristic' | 'fallback' = 'fallback';
 
 /** AI 自动落子间隔的中文描述 */
 const stepLabel = () => (autoIntervalMs === 500 ? '半秒' : '1 秒');
@@ -165,8 +165,8 @@ function render(): void {
   capBlack.textContent = String(session.captures[BLACK]);
   capWhite.textContent = String(session.captures[WHITE]);
   if (engineTag) {
-    engineTag.textContent = engine === 'katago' ? 'KataGo' : '备用';
-    engineTag.className = `engine ${engine === 'katago' ? '' : 'ts'}`;
+    engineTag.textContent = engine === 'heuristic' ? '手工棋形 · 后端' : '手工棋形 · 浏览器';
+    engineTag.className = `engine ${engine === 'heuristic' ? '' : 'ts'}`;
   }
   markDeadBtn.disabled = !session.over;
   markDeadBtn.textContent = marking ? '结束标记' : '标记死子';
@@ -414,14 +414,14 @@ async function fastForwardToEnd(): Promise<void> {
       if (session.shouldAiPass()) {
         session.play(PASS);
         render();
-        if (session.over) break;
-        continue;
+      } else {
+        const result = await chooseMove(session.board, mover);
+        if (myGame !== gameId) return;
+        engine = result.engine;
+        if (session.play(result.pos)) session.play(PASS);
+        render();
       }
-      const result = await chooseMove(session.board, mover);
-      if (myGame !== gameId) return;
-      engine = result.engine;
-      if (session.play(result.pos)) session.play(PASS);
-      render();
+      if (myGame !== gameId || session.over) break;
       await new Promise(r => setTimeout(r, 0));
     }
     if (myGame === gameId && session.over) finishGame();
@@ -435,7 +435,7 @@ async function fastForwardToEnd(): Promise<void> {
 
 showResultBtn.addEventListener('click', () => { void fastForwardToEnd(); });
 
-void detectBackend(true).then(ok => { engine = ok ? 'katago' : 'fallback'; render(); });
+void detectBackend(true).then(ok => { engine = ok ? 'heuristic' : 'fallback'; render(); });
 updateModeUI();
 render();
 void opposite;
