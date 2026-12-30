@@ -4720,455 +4720,577 @@
   var FC_RED = 16;
   var FC_BLACK = 32;
   var DIFFICULTY_DEPTH = { child: 2, adult: 3, oldman: 4 };
+  var KING2 = 0;
+  var ROOK2 = 1;
+  var CANNON2 = 2;
+  var HORSE2 = 3;
+  var ADVISOR2 = 4;
+  var ELEPHANT2 = 5;
+  var PAWN = 6;
+  var QUIET_MOVE = 0;
+  var NORMAL_MOVE = 1;
+  var CAPTURE_MOVE = 2;
+  var PRINCIPAL_VARIATION_MOVE = 3;
   var NO_MOVE = { from: 255, to: 255 };
-  var mask16 = (v) => v & 65535;
-  var valid = (s) => s >= 0 && s < 108 && s % 12 < 10;
-  var same = (a, b) => a.from === b.from && a.to === b.to;
-  var signed8 = (v) => v & 128 ? v - 256 : v;
-  var better = (side2, a, b) => side2 === FC_RED ? a > b : a < b;
-  var reaches = (side2, a, b) => side2 === FC_RED ? a >= b : a <= b;
-  function kind(piece) {
-    const n = piece & 15;
-    return n === 0 ? 0 : n <= 2 ? 1 : n <= 4 ? 2 : n <= 6 ? 3 : n <= 8 ? 4 : n <= 10 ? 5 : 6;
+  var ZERO_SCORE_OFFSET = 32768;
+  var SIDE_FLIP = 48;
+  var MAX_LEGAL_MOVES = 80;
+  var MAX_SEARCH_PLY = 12;
+  var MAX_PRINCIPAL_VARIATION_PLY = 8;
+  var toUint16 = (value) => value & 65535;
+  var isValidSquare = (square) => square >= 0 && square < 108 && square % 12 < 10;
+  var isSameMove = (left, right) => left.from === right.from && left.to === right.to;
+  var toSignedByte = (value) => value & 128 ? value - 256 : value;
+  var isBetterForSide = (sideToMove, candidate, current) => sideToMove === FC_RED ? candidate > current : candidate < current;
+  var meetsThresholdForSide = (sideToMove, candidate, threshold) => sideToMove === FC_RED ? candidate >= threshold : candidate <= threshold;
+  function pieceKind(pieceId) {
+    const lowBits = pieceId & 15;
+    if (lowBits === KING2) return KING2;
+    if (lowBits <= 2) return ROOK2;
+    if (lowBits <= 4) return CANNON2;
+    if (lowBits <= 6) return HORSE2;
+    if (lowBits <= 8) return ADVISOR2;
+    if (lowBits <= 10) return ELEPHANT2;
+    return PAWN;
   }
-  function txcEvaluate(p) {
-    let value = 0;
-    for (let id = 16; id < 48; ++id) {
-      if (valid(p.square[id])) {
-        value += (id < 32 ? 1 : -1) * piece_square[id - 16][p.square[id]];
+  function txcEvaluate(position) {
+    let totalScore = 0;
+    for (let pieceId = 16; pieceId < 48; ++pieceId) {
+      const square = position.squareOfPiece[pieceId];
+      if (isValidSquare(square)) {
+        totalScore += (pieceId < 32 ? 1 : -1) * piece_square[pieceId - 16][square];
       }
     }
-    return value;
+    return totalScore;
   }
-  function txcPseudo(p, from, to) {
-    if (!valid(from) || !valid(to)) return 0;
-    const id = p.board[from], victim = p.board[to];
-    if (id < 16 || id >= 48 || id & victim & 48) return 0;
-    const delta = to - from & 255;
-    if (piece_mask[id - 16] & delta_mask[delta]) return 0;
-    const step = signed8(step_table[delta]);
-    switch (kind(id)) {
-      case 0:
-        if (victim !== (id ^ 48)) {
-          return !(square_mask[to] & (id < 32 ? 1 : 16)) ? 1 : 0;
+  function txcPseudo(position, fromSquare, toSquare) {
+    if (!isValidSquare(fromSquare) || !isValidSquare(toSquare)) return 0;
+    const movingPiece = position.board[fromSquare];
+    const capturedPiece = position.board[toSquare];
+    if (movingPiece < 16 || movingPiece >= 48 || movingPiece & capturedPiece & SIDE_FLIP) return 0;
+    const squareDelta = toSquare - fromSquare & 255;
+    if (piece_mask[movingPiece - 16] & delta_mask[squareDelta]) return 0;
+    const stepDelta = toSignedByte(step_table[squareDelta]);
+    switch (pieceKind(movingPiece)) {
+      case KING2:
+        if (capturedPiece !== (movingPiece ^ SIDE_FLIP)) {
+          return !(square_mask[toSquare] & (movingPiece < 32 ? 1 : 16)) ? 1 : 0;
         }
       // 两将照面时可直吃对方将帅
       // fall through
-      case 1:
-        for (let at = to - step; at !== from; at -= step) {
-          if (!valid(at) || p.board[at]) return 0;
+      case ROOK2:
+        for (let cursor = toSquare - stepDelta; cursor !== fromSquare; cursor -= stepDelta) {
+          if (!isValidSquare(cursor) || position.board[cursor]) return 0;
         }
         return 1;
-      case 2: {
-        let screens = 0;
-        for (let at = to - step; at !== from; at -= step) {
-          if (!valid(at)) return 0;
-          if (p.board[at]) screens++;
+      case CANNON2: {
+        let screenCount = 0;
+        for (let cursor = toSquare - stepDelta; cursor !== fromSquare; cursor -= stepDelta) {
+          if (!isValidSquare(cursor)) return 0;
+          if (position.board[cursor]) screenCount++;
         }
-        return screens === (victim !== 0 ? 1 : 0) ? 1 : 0;
+        return screenCount === (capturedPiece !== 0 ? 1 : 0) ? 1 : 0;
       }
-      case 3:
-        return p.board[from + step & 255] ? 0 : 1;
-      case 4:
-        return !(destination_mask[to] & 16) ? 1 : 0;
-      case 5:
-        return !(destination_mask[to] & 32) && !p.board[from + step & 255] ? 1 : 0;
+      case HORSE2:
+        return position.board[fromSquare + stepDelta & 255] ? 0 : 1;
+      case ADVISOR2:
+        return !(destination_mask[toSquare] & 16) ? 1 : 0;
+      case ELEPHANT2:
+        return !(destination_mask[toSquare] & 32) && !position.board[fromSquare + stepDelta & 255] ? 1 : 0;
       default:
-        return !(destination_mask[to] & (id < 32 ? 64 : 128)) ? 1 : 0;
+        return !(destination_mask[toSquare] & (movingPiece < 32 ? 64 : 128)) ? 1 : 0;
     }
   }
-  function txcInCheck(p, side2) {
-    const king = p.square[side2];
-    if (!valid(king)) return true;
-    const enemy = side2 ^ 48;
-    for (let id = enemy; id < enemy + 16; ++id) {
-      if (valid(p.square[id]) && txcPseudo(p, p.square[id], king)) return true;
+  function txcInCheck(position, sideToMove) {
+    const kingSquare = position.squareOfPiece[sideToMove];
+    if (!isValidSquare(kingSquare)) return true;
+    const opponentSide = sideToMove ^ SIDE_FLIP;
+    for (let pieceId = opponentSide; pieceId < opponentSide + 16; ++pieceId) {
+      const fromSquare = position.squareOfPiece[pieceId];
+      if (isValidSquare(fromSquare) && txcPseudo(position, fromSquare, kingSquare)) return true;
     }
     return false;
   }
-  function txcMake(p, m) {
-    const id = p.board[m.from], victim = p.board[m.to];
-    const sign = p.side === FC_RED ? 1 : -1;
+  function txcMake(position, move) {
+    const movingPiece = position.board[move.from];
+    const capturedPiece = position.board[move.to];
+    const scoreSign = position.sideToMove === FC_RED ? 1 : -1;
     const undo = {
-      move: { from: m.from, to: m.to },
-      piece: id,
-      captured: victim,
-      score: p.score,
-      recent: [
-        { move: { ...p.recent[0].move }, captured: p.recent[0].captured },
-        { move: { ...p.recent[1].move }, captured: p.recent[1].captured }
+      move: { from: move.from, to: move.to },
+      movedPiece: movingPiece,
+      capturedPiece,
+      score: position.score,
+      recentMoves: [
+        { move: { ...position.recentMoves[0].move }, capturedPiece: position.recentMoves[0].capturedPiece },
+        { move: { ...position.recentMoves[1].move }, capturedPiece: position.recentMoves[1].capturedPiece }
       ]
     };
-    p.recent[0] = p.recent[1];
-    p.recent[1] = { move: { from: m.from, to: m.to }, captured: victim };
-    if (id) p.score += sign * (piece_square[id - 16][m.to] - piece_square[id - 16][m.from]);
-    if (victim) {
-      p.score += sign * piece_square[victim - 16][m.to];
-      p.square[victim] = 255;
+    position.recentMoves[0] = position.recentMoves[1];
+    position.recentMoves[1] = { move: { from: move.from, to: move.to }, capturedPiece };
+    if (movingPiece) {
+      position.score += scoreSign * (piece_square[movingPiece - 16][move.to] - piece_square[movingPiece - 16][move.from]);
     }
-    p.board[m.to] = id;
-    p.board[m.from] = 0;
-    if (id) p.square[id] = m.to;
-    p.side ^= 48;
+    if (capturedPiece) {
+      position.score += scoreSign * piece_square[capturedPiece - 16][move.to];
+      position.squareOfPiece[capturedPiece] = 255;
+    }
+    position.board[move.to] = movingPiece;
+    position.board[move.from] = 0;
+    if (movingPiece) position.squareOfPiece[movingPiece] = move.to;
+    position.sideToMove ^= SIDE_FLIP;
     return undo;
   }
-  function txcUnmake(p, u) {
-    p.side ^= 48;
-    p.score = u.score;
-    p.recent[0] = u.recent[0];
-    p.recent[1] = u.recent[1];
-    p.board[u.move.from] = u.piece;
-    p.board[u.move.to] = u.captured;
-    if (u.piece) p.square[u.piece] = u.move.from;
-    if (u.captured) p.square[u.captured] = u.move.to;
+  function txcUnmake(position, undo) {
+    position.sideToMove ^= SIDE_FLIP;
+    position.score = undo.score;
+    position.recentMoves[0] = undo.recentMoves[0];
+    position.recentMoves[1] = undo.recentMoves[1];
+    position.board[undo.move.from] = undo.movedPiece;
+    position.board[undo.move.to] = undo.capturedPiece;
+    if (undo.movedPiece) position.squareOfPiece[undo.movedPiece] = undo.move.from;
+    if (undo.capturedPiece) position.squareOfPiece[undo.capturedPiece] = undo.move.to;
   }
-  function txcGenerate(p) {
-    const moves = [];
-    const side2 = p.side, enemy = side2 ^ 48;
-    if (!valid(p.square[side2])) return moves;
-    for (let id = side2; id < side2 + 16; ++id) {
-      if (txcPseudo(p, p.square[id], p.square[enemy])) {
-        return [{ from: p.square[id], to: p.square[enemy] }];
+  function txcGenerate(position) {
+    const legalMovesList = [];
+    const sideToMove = position.sideToMove;
+    const opponentSide = sideToMove ^ SIDE_FLIP;
+    if (!isValidSquare(position.squareOfPiece[sideToMove])) return legalMovesList;
+    for (let pieceId = sideToMove; pieceId < sideToMove + 16; ++pieceId) {
+      const fromSquare = position.squareOfPiece[pieceId];
+      const kingSquare = position.squareOfPiece[opponentSide];
+      if (txcPseudo(position, fromSquare, kingSquare)) {
+        return [{ from: fromSquare, to: kingSquare }];
       }
     }
-    for (let id = side2; id < side2 + 16; ++id) {
-      const from = p.square[id];
-      if (!valid(from)) continue;
-      for (let i = direction_index[id - 16]; directions[i]; ++i) {
-        const step = signed8(directions[i]);
-        let to = from;
+    for (let pieceId = sideToMove; pieceId < sideToMove + 16; ++pieceId) {
+      const fromSquare = position.squareOfPiece[pieceId];
+      if (!isValidSquare(fromSquare)) continue;
+      for (let i = direction_index[pieceId - 16]; directions[i]; ++i) {
+        const stepDelta = toSignedByte(directions[i]);
+        let toSquare = fromSquare;
         do {
-          to += step;
-          if (!valid(to)) break;
-          if (txcPseudo(p, from, to)) {
-            const m = { from, to };
-            const undo = txcMake(p, m);
-            const legal2 = !txcInCheck(p, side2);
-            txcUnmake(p, undo);
-            if (legal2) {
-              moves.push(m);
-              if (moves.length === 80) return moves;
+          toSquare += stepDelta;
+          if (!isValidSquare(toSquare)) break;
+          if (txcPseudo(position, fromSquare, toSquare)) {
+            const move = { from: fromSquare, to: toSquare };
+            const undo = txcMake(position, move);
+            const isLegal = !txcInCheck(position, sideToMove);
+            txcUnmake(position, undo);
+            if (isLegal) {
+              legalMovesList.push(move);
+              if (legalMovesList.length === MAX_LEGAL_MOVES) return legalMovesList;
             }
           }
-        } while (kind(id) === 1 || kind(id) === 2);
+        } while (pieceKind(pieceId) === ROOK2 || pieceKind(pieceId) === CANNON2);
       }
     }
-    return moves;
+    return legalMovesList;
   }
   function txcFromFen(fen) {
-    const p = {
+    const position = {
       board: new Uint8Array(256).fill(255),
-      square: new Uint8Array(48).fill(255),
-      side: FC_RED,
+      squareOfPiece: new Uint8Array(48).fill(255),
+      sideToMove: FC_RED,
       score: 0,
-      // txc_fen 用 memset 清零，故 recent 初始着法为 {0,0}，与 NO_MOVE 不同
-      recent: [{ move: { from: 0, to: 0 }, captured: 0 }, { move: { from: 0, to: 0 }, captured: 0 }]
+      // 修正 memset 清零缺陷：初始着法置为 NO_MOVE，避免格 0 被当作有效着法参与回退判定
+      recentMoves: [
+        { move: { ...NO_MOVE }, capturedPiece: 0 },
+        { move: { ...NO_MOVE }, capturedPiece: 0 }
+      ]
     };
-    for (let f = 0; f < 9; ++f) for (let r = 0; r < 10; ++r) p.board[f * 12 + r] = 0;
-    const counts = Array.from({ length: 2 }, () => new Array(7).fill(0));
-    const bases = [0, 1, 3, 5, 7, 9, 11];
-    const caps = [1, 2, 2, 2, 2, 2, 5];
-    const letters = { k: 0, r: 1, c: 2, n: 3, h: 3, a: 4, b: 5, e: 5, p: 6 };
-    const parts = fen.trim().split(/\s+/);
-    const rows = parts[0].split("/");
+    for (let file2 = 0; file2 < 9; ++file2) {
+      for (let rank = 0; rank < 10; ++rank) position.board[file2 * 12 + rank] = 0;
+    }
+    const pieceCounts = Array.from({ length: 2 }, () => new Array(7).fill(0));
+    const kindBaseIds = [0, 1, 3, 5, 7, 9, 11];
+    const kindLimits = [1, 2, 2, 2, 2, 2, 5];
+    const letterToKind = {
+      k: KING2,
+      r: ROOK2,
+      c: CANNON2,
+      n: HORSE2,
+      h: HORSE2,
+      a: ADVISOR2,
+      b: ELEPHANT2,
+      e: ELEPHANT2,
+      p: PAWN
+    };
+    const fenParts = fen.trim().split(/\s+/);
+    const rows = fenParts[0].split("/");
     if (rows.length !== 10) throw new Error("FEN \u5E94\u6709 10 \u884C");
     let row = 0, file = 0;
-    for (const text of rows) {
-      for (const ch of text) {
-        if (ch === "/") throw new Error("FEN \u683C\u5F0F\u9519\u8BEF");
-        if (ch >= "1" && ch <= "9") {
-          file += Number(ch);
+    for (const rowText of rows) {
+      for (const character of rowText) {
+        if (character === "/") throw new Error("FEN \u683C\u5F0F\u9519\u8BEF");
+        if (character >= "1" && character <= "9") {
+          file += Number(character);
           if (file > 9) throw new Error("FEN \u884C\u8FC7\u957F");
           continue;
         }
-        const lower = ch.toLowerCase();
-        const type = letters[lower];
-        if (type === void 0) throw new Error(`\u975E\u6CD5 FEN \u5B57\u7B26 ${ch}`);
-        const team = ch === lower ? 1 : 0;
-        if (file >= 9 || counts[team][type] >= caps[type]) throw new Error("FEN \u68CB\u5B50\u6570\u91CF\u975E\u6CD5");
-        const id = 16 + team * 16 + bases[type] + counts[team][type]++;
-        const s = file * 12 + (9 - row);
-        p.board[s] = id;
-        p.square[id] = s;
+        const lowercase = character.toLowerCase();
+        const kind = letterToKind[lowercase];
+        if (kind === void 0) throw new Error(`\u975E\u6CD5 FEN \u5B57\u7B26 ${character}`);
+        const teamIndex = character === lowercase ? 1 : 0;
+        if (file >= 9 || pieceCounts[teamIndex][kind] >= kindLimits[kind]) {
+          throw new Error("FEN \u68CB\u5B50\u6570\u91CF\u975E\u6CD5");
+        }
+        const pieceId = 16 + teamIndex * 16 + kindBaseIds[kind] + pieceCounts[teamIndex][kind]++;
+        const square = file * 12 + (9 - row);
+        position.board[square] = pieceId;
+        position.squareOfPiece[pieceId] = square;
         file++;
       }
       if (file !== 9) throw new Error("FEN \u884C\u957F\u5EA6\u9519\u8BEF");
       file = 0;
       row++;
     }
-    p.side = parts[1] === "b" ? FC_BLACK : FC_RED;
-    const oldSquares = p.square.slice();
-    for (let team = 0; team < 2; ++team) {
-      for (let type = 0; type < 7; ++type) {
-        for (let n = 0; n < counts[team][type]; ++n) {
-          const id = 16 + team * 16 + bases[type] + n;
-          const old = 16 + team * 16 + bases[type] + counts[team][type] - 1 - n;
-          p.square[id] = oldSquares[old];
-          p.board[p.square[id]] = id;
+    position.sideToMove = fenParts[1] === "b" ? FC_BLACK : FC_RED;
+    const initialSquares = position.squareOfPiece.slice();
+    for (let teamIndex = 0; teamIndex < 2; ++teamIndex) {
+      for (let kind = 0; kind < 7; ++kind) {
+        const count = pieceCounts[teamIndex][kind];
+        for (let n = 0; n < count; ++n) {
+          const pieceId = 16 + teamIndex * 16 + kindBaseIds[kind] + n;
+          const originalId = 16 + teamIndex * 16 + kindBaseIds[kind] + count - 1 - n;
+          position.squareOfPiece[pieceId] = initialSquares[originalId];
+          position.board[position.squareOfPiece[pieceId]] = pieceId;
         }
       }
     }
-    p.score = txcEvaluate(p);
-    return p;
+    position.score = txcEvaluate(position);
+    return position;
   }
-  function emptyState(p) {
-    const s = {
-      position: p,
-      bound: new Uint16Array(14),
-      value: new Uint16Array(14),
-      pv: Array.from({ length: 8 }, () => Array.from({ length: 9 }, () => ({ from: 0, to: 0 }))),
-      already: Array.from({ length: 8 }, () => ({ from: 0, to: 0 })),
-      killer: Array.from({ length: 8 }, () => [{ ...NO_MOVE }, { ...NO_MOVE }]),
-      history: Array.from({ length: 15 }, () => ({ move: { from: 0, to: 0 }, captured: 0 })),
+  function createSearchState(position) {
+    const state = {
+      position,
+      alphaBounds: new Uint16Array(14),
+      bestValues: new Uint16Array(14),
+      principalVariations: Array.from(
+        { length: MAX_PRINCIPAL_VARIATION_PLY },
+        () => Array.from({ length: 9 }, () => ({ ...NO_MOVE }))
+      ),
+      triedMoves: Array.from({ length: MAX_PRINCIPAL_VARIATION_PLY }, () => ({ ...NO_MOVE })),
+      killerMoves: Array.from(
+        { length: MAX_PRINCIPAL_VARIATION_PLY },
+        () => [{ ...NO_MOVE }, { ...NO_MOVE }]
+      ),
+      moveHistory: Array.from({ length: 15 }, () => ({ move: { ...NO_MOVE }, capturedPiece: 0 })),
       stage: new Int8Array(14),
-      followPv: 0,
+      followPrincipalVariation: 0,
       nodes: 0
     };
-    for (let i = 0; i < 8; ++i) {
-      s.pv[i][0] = { ...NO_MOVE };
-      s.already[i] = { ...NO_MOVE };
-      s.killer[i][0] = s.killer[i][1] = { ...NO_MOVE };
-    }
     for (let i = 0; i < 2; ++i) {
-      s.history[i] = { move: { ...p.recent[i].move }, captured: p.recent[i].captured };
+      state.moveHistory[i] = {
+        move: { ...position.recentMoves[i].move },
+        capturedPiece: position.recentMoves[i].capturedPiece
+      };
     }
-    return s;
+    return state;
   }
-  function rejectReversal(s, side2, ply, move) {
-    const previous = s.history[ply], last = s.history[ply + 1];
-    const p = s.position;
-    if (move.from !== previous.move.to || move.to !== previous.move.from || previous.captured || last.captured) return [0, ply];
-    const lastPiece = p.board[last.move.to];
-    if (lastPiece < 16 || lastPiece >= 48) return [0, ply];
+  function checkReversal(state, sideToMove, ply, move) {
+    const previousMove = state.moveHistory[ply];
+    const lastMove = state.moveHistory[ply + 1];
+    const position = state.position;
+    if (move.from !== previousMove.move.to || move.to !== previousMove.move.from || previousMove.capturedPiece || lastMove.capturedPiece) return [false, ply];
+    const lastPiece = position.board[lastMove.move.to];
+    if (lastPiece < 16 || lastPiece >= 48) return [false, ply];
     const mask = piece_mask[lastPiece - 16] & 200;
     if (mask && !(mask & 128)) {
-      if ((last.move.to - last.move.from & 255) === (side2 === FC_RED ? 1 : 255)) return [0, ply];
+      if ((lastMove.move.to - lastMove.move.from & 255) === (sideToMove === FC_RED ? 1 : 255)) {
+        return [false, ply];
+      }
     } else if (mask & 128) {
-      const step = signed8(step_table[last.move.from - last.move.to & 255]);
-      if (p.board[last.move.to + step & 255]) return [0, ply];
+      const stepDelta = toSignedByte(step_table[lastMove.move.from - lastMove.move.to & 255]);
+      if (position.board[lastMove.move.to + stepDelta & 255]) return [false, ply];
     }
-    if (side2 === FC_RED ? s.bound[ply + 1] >= 32768 : s.bound[ply + 1] < 32768) return [1, ply];
-    p.board[last.move.from] = lastPiece;
-    p.board[last.move.to] = 0;
-    const attacked = txcPseudo(p, move.from, last.move.from);
-    p.board[last.move.to] = lastPiece;
-    p.board[last.move.from] = 0;
-    return [attacked, last.move.from];
+    if (sideToMove === FC_RED ? state.alphaBounds[ply + 1] >= 32768 : state.alphaBounds[ply + 1] < 32768) return [true, ply];
+    position.board[lastMove.move.from] = lastPiece;
+    position.board[lastMove.move.to] = 0;
+    const isAttacked = txcPseudo(position, move.from, lastMove.move.from);
+    position.board[lastMove.move.to] = lastPiece;
+    position.board[lastMove.move.from] = 0;
+    return [Boolean(isAttacked), ply];
   }
-  function tryMove(s, side2, ply, remaining, move, mode2) {
-    if ((mode2 === 0 || mode2 === 2) && ply < 8 && (same(move, s.killer[ply][0]) || same(move, s.killer[ply][1]))) return false;
-    let orderingIndex = ply;
-    if (mode2 === 0 || mode2 === 1) {
-      const [reject, idx] = rejectReversal(s, side2, ply, move);
-      orderingIndex = idx;
-      if (reject) return false;
+  function tryMoveInSearch(state, sideToMove, ply, remainingDepth, move, moveCategory) {
+    if ((moveCategory === QUIET_MOVE || moveCategory === CAPTURE_MOVE) && ply < 8 && (isSameMove(move, state.killerMoves[ply][0]) || isSameMove(move, state.killerMoves[ply][1]))) return false;
+    let orderingPly = ply;
+    if (moveCategory === QUIET_MOVE || moveCategory === NORMAL_MOVE) {
+      const [shouldReject, checkedPly] = checkReversal(state, sideToMove, ply, move);
+      orderingPly = checkedPly;
+      if (shouldReject) return false;
     }
-    let scout = 0;
-    if (orderingIndex < 7 && valid(s.already[orderingIndex].from)) {
-      if (same(move, s.already[orderingIndex])) return false;
-      scout = reaches(side2, s.value[orderingIndex], s.bound[orderingIndex + 1]) ? 1 : 0;
+    let useScoutWindow = false;
+    if (orderingPly < 7 && isValidSquare(state.triedMoves[orderingPly].from)) {
+      if (isSameMove(move, state.triedMoves[orderingPly])) return false;
+      useScoutWindow = meetsThresholdForSide(
+        sideToMove,
+        state.bestValues[orderingPly],
+        state.alphaBounds[orderingPly + 1]
+      );
     }
-    const p = s.position;
-    const undo = txcMake(p, move);
-    s.history[ply + 2] = { move, captured: undo.captured };
-    if (s.stage[ply] < -16 && s.history[ply + 1].move.to !== move.to && valid(p.square[side2 ^ 48]) && txcPseudo(p, s.history[ply + 1].move.to, p.square[side2])) {
-      txcUnmake(p, undo);
+    const position = state.position;
+    const undo = txcMake(position, move);
+    state.moveHistory[ply + 2] = { move, capturedPiece: undo.capturedPiece };
+    if (state.stage[ply] < -16 && state.moveHistory[ply + 1].move.to !== move.to && isValidSquare(position.squareOfPiece[sideToMove ^ SIDE_FLIP]) && txcPseudo(position, state.moveHistory[ply + 1].move.to, position.squareOfPiece[sideToMove])) {
+      txcUnmake(position, undo);
       return false;
     }
-    if (scout) {
-      s.bound[orderingIndex + 2] = mask16(s.bound[orderingIndex + 1] + (side2 === FC_RED ? 1 : -1));
-      node(s, side2 ^ 48, ply + 1, remaining);
-      if (!better(side2, s.value[ply + 1], s.bound[ply + 1])) {
-        txcUnmake(p, undo);
+    if (useScoutWindow) {
+      state.alphaBounds[orderingPly + 2] = toUint16(
+        state.alphaBounds[orderingPly + 1] + (sideToMove === FC_RED ? 1 : -1)
+      );
+      searchNode(state, sideToMove ^ SIDE_FLIP, ply + 1, remainingDepth);
+      if (!isBetterForSide(sideToMove, state.bestValues[ply + 1], state.alphaBounds[ply + 1])) {
+        txcUnmake(position, undo);
         return false;
       }
     }
-    s.bound[ply + 2] = s.bound[ply];
-    node(s, side2 ^ 48, ply + 1, remaining);
-    txcUnmake(p, undo);
-    if (!better(side2, s.value[ply + 1], s.value[ply])) return false;
-    s.value[ply] = s.value[ply + 1];
+    state.alphaBounds[ply + 2] = state.alphaBounds[ply];
+    searchNode(state, sideToMove ^ SIDE_FLIP, ply + 1, remainingDepth);
+    txcUnmake(position, undo);
+    if (!isBetterForSide(sideToMove, state.bestValues[ply + 1], state.bestValues[ply])) return false;
+    state.bestValues[ply] = state.bestValues[ply + 1];
     if (ply < 7) {
-      s.pv[ply][0] = move;
-      let i = 0;
+      state.principalVariations[ply][0] = move;
+      let index = 0;
       do {
-        s.pv[ply][i + 1] = s.pv[ply + 1][i];
-        i++;
-      } while (valid(s.pv[ply + 1][i - 1].from) && i < 7 - ply);
+        state.principalVariations[ply][index + 1] = state.principalVariations[ply + 1][index];
+        index++;
+      } while (isValidSquare(state.principalVariations[ply + 1][index - 1].from) && index < 7 - ply);
     }
-    if (!better(side2, s.value[ply], s.bound[ply + 1])) return false;
-    if (!reaches(side2, s.value[ply], s.bound[ply])) {
-      s.bound[ply + 1] = s.value[ply];
+    if (!isBetterForSide(sideToMove, state.bestValues[ply], state.alphaBounds[ply + 1])) return false;
+    if (!meetsThresholdForSide(sideToMove, state.bestValues[ply], state.alphaBounds[ply])) {
+      state.alphaBounds[ply + 1] = state.bestValues[ply];
       return false;
     }
-    if (ply < 8 && s.stage[ply] >= 0) {
-      if (!s.stage[ply]) s.killer[ply][1] = s.killer[ply][0];
-      if (!s.stage[ply] || !valid(s.killer[ply][0].from)) s.killer[ply][0] = move;
-      else s.killer[ply][1] = move;
+    if (ply < 8 && state.stage[ply] >= 0) {
+      if (!state.stage[ply]) state.killerMoves[ply][1] = state.killerMoves[ply][0];
+      if (!state.stage[ply] || !isValidSquare(state.killerMoves[ply][0].from)) {
+        state.killerMoves[ply][0] = move;
+      } else {
+        state.killerMoves[ply][1] = move;
+      }
     }
     return true;
   }
-  function capturesTo(s, side2, ply, remaining, to) {
-    if (!valid(to)) return false;
-    for (let id = side2 + 15; id >= side2; --id) {
-      const from = s.position.square[id];
-      if (txcPseudo(s.position, from, to) && tryMove(s, side2, ply, remaining, { from, to }, 2)) return true;
+  function tryCapturesOnSquare(state, sideToMove, ply, remainingDepth, toSquare) {
+    if (!isValidSquare(toSquare)) return false;
+    for (let pieceId = sideToMove + 15; pieceId >= sideToMove; --pieceId) {
+      const fromSquare = state.position.squareOfPiece[pieceId];
+      if (txcPseudo(state.position, fromSquare, toSquare) && tryMoveInSearch(
+        state,
+        sideToMove,
+        ply,
+        remainingDepth,
+        { from: fromSquare, to: toSquare },
+        CAPTURE_MOVE
+      )) return true;
     }
     return false;
   }
-  function nodeBody(s, side2, ply, remaining) {
-    const p = s.position;
-    s.nodes++;
-    const evaluation = () => mask16(p.score + 32768);
-    if (ply >= 12) {
-      s.value[ply] = evaluation();
+  function searchNode(state, sideToMove, ply, remainingDepth) {
+    const position = state.position;
+    state.nodes++;
+    const currentEvaluation = () => toUint16(position.score + ZERO_SCORE_OFFSET);
+    if (ply >= MAX_SEARCH_PLY) {
+      state.bestValues[ply] = currentEvaluation();
       return;
     }
-    if (ply < 8) s.pv[ply][0] = { ...NO_MOVE };
-    if (!valid(p.square[side2])) {
-      const high = side2 === FC_RED ? ply + 32 : 223 - ply;
-      s.value[ply] = mask16(s.value[ply] & 255 | high << 8);
+    if (ply < 8) state.principalVariations[ply][0] = { ...NO_MOVE };
+    if (!isValidSquare(position.squareOfPiece[sideToMove])) {
+      const highByte = sideToMove === FC_RED ? ply + 32 : 223 - ply;
+      state.bestValues[ply] = toUint16(highByte << 8 | (sideToMove === FC_RED ? 0 : 255));
       return;
     }
-    s.value[ply] = side2 === FC_RED ? 4096 : 61440;
-    const lastTo = s.history[ply + 1].move.to;
-    if (txcPseudo(p, lastTo, p.square[side2])) {
-      s.stage[ply] = -32;
+    state.bestValues[ply] = sideToMove === FC_RED ? 4096 : 61440;
+    const lastDestination = state.moveHistory[ply + 1].move.to;
+    if (txcPseudo(position, lastDestination, position.squareOfPiece[sideToMove])) {
+      state.stage[ply] = -32;
     } else {
-      --remaining;
-      if (remaining < 0) {
-        const v = evaluation();
-        if (better(side2, v, s.bound[ply + 1])) {
-          if (reaches(side2, v, s.bound[ply])) {
-            s.value[ply] = v;
+      --remainingDepth;
+      if (remainingDepth < 0) {
+        const staticValue = currentEvaluation();
+        if (isBetterForSide(sideToMove, staticValue, state.alphaBounds[ply + 1])) {
+          if (meetsThresholdForSide(sideToMove, staticValue, state.alphaBounds[ply])) {
+            state.bestValues[ply] = staticValue;
             return;
           }
-          s.bound[ply + 1] = v;
+          state.alphaBounds[ply + 1] = staticValue;
         }
-        s.value[ply] = v;
+        state.bestValues[ply] = staticValue;
       }
-      s.stage[ply] = -1;
+      state.stage[ply] = -1;
     }
     if (ply < 7) {
-      s.already[ply] = { ...NO_MOVE };
-      if (s.followPv) {
-        const old = s.pv[0][ply];
-        if (!valid(old.from)) s.followPv = 0;
+      state.triedMoves[ply] = { ...NO_MOVE };
+      if (state.followPrincipalVariation) {
+        const previousPvMove = state.principalVariations[0][ply];
+        if (!isValidSquare(previousPvMove.from)) state.followPrincipalVariation = 0;
         else {
-          if (tryMove(s, side2, ply, remaining, old, 3)) return;
-          s.already[ply] = old;
+          if (tryMoveInSearch(
+            state,
+            sideToMove,
+            ply,
+            remainingDepth,
+            previousPvMove,
+            PRINCIPAL_VARIATION_MOVE
+          )) return;
+          state.triedMoves[ply] = previousPvMove;
         }
       }
     }
-    for (let id = side2; id < side2 + 16; ++id) {
-      const from = p.square[id];
-      if (txcPseudo(p, from, lastTo) && tryMove(s, side2, ply, remaining, { from, to: lastTo }, 3)) return;
+    for (let pieceId = sideToMove; pieceId < sideToMove + 16; ++pieceId) {
+      const fromSquare = position.squareOfPiece[pieceId];
+      if (txcPseudo(position, fromSquare, lastDestination) && tryMoveInSearch(
+        state,
+        sideToMove,
+        ply,
+        remainingDepth,
+        { from: fromSquare, to: lastDestination },
+        PRINCIPAL_VARIATION_MOVE
+      )) return;
     }
-    if (ply < 8 && valid(s.killer[ply][0].from)) {
-      for (let k = 0; k < 2; ++k) {
-        const m = s.killer[ply][k];
-        if (valid(m.from) && valid(m.to) && p.board[m.from] & side2 && m.to !== lastTo && !(p.board[m.to] & side2) && (p.board[m.to] || remaining >= 0) && txcPseudo(p, m.from, m.to)) {
-          if (tryMove(s, side2, ply, remaining, m, 1)) return;
+    if (ply < 8 && isValidSquare(state.killerMoves[ply][0].from)) {
+      for (let killerIndex = 0; killerIndex < 2; ++killerIndex) {
+        const killerMove = state.killerMoves[ply][killerIndex];
+        if (isValidSquare(killerMove.from) && isValidSquare(killerMove.to) && position.board[killerMove.from] & sideToMove && killerMove.to !== lastDestination && !(position.board[killerMove.to] & sideToMove) && (position.board[killerMove.to] || remainingDepth >= 0) && txcPseudo(position, killerMove.from, killerMove.to)) {
+          if (tryMoveInSearch(
+            state,
+            sideToMove,
+            ply,
+            remainingDepth,
+            killerMove,
+            NORMAL_MOVE
+          )) return;
         }
-        if (k === 0) s.stage[ply]++;
+        if (killerIndex === 0) state.stage[ply]++;
       }
     }
-    s.stage[ply] += 2;
-    const enemy = side2 ^ 48;
-    for (let id = enemy; id < enemy + 3; ++id) {
-      if (capturesTo(s, side2, ply, remaining, p.square[id])) return;
+    state.stage[ply] += 2;
+    const opponentSide = sideToMove ^ SIDE_FLIP;
+    for (let pieceId = opponentSide; pieceId < opponentSide + 3; ++pieceId) {
+      if (tryCapturesOnSquare(
+        state,
+        sideToMove,
+        ply,
+        remainingDepth,
+        position.squareOfPiece[pieceId]
+      )) return;
     }
-    if (remaining < -2 && s.stage[ply] >= 0) {
-      const from = s.history[ply].move.to;
-      if (from !== lastTo) {
-        for (let id = enemy + 3; id < enemy + 16; ++id) {
-          const to = p.square[id];
-          if (to !== lastTo && txcPseudo(p, from, to) && tryMove(s, side2, ply, remaining, { from, to }, 2)) return;
+    if (remainingDepth < -2 && state.stage[ply] >= 0) {
+      const fromSquare = state.moveHistory[ply].move.to;
+      if (fromSquare !== lastDestination) {
+        for (let pieceId = opponentSide + 3; pieceId < opponentSide + 16; ++pieceId) {
+          const toSquare = position.squareOfPiece[pieceId];
+          if (toSquare !== lastDestination && txcPseudo(position, fromSquare, toSquare) && tryMoveInSearch(
+            state,
+            sideToMove,
+            ply,
+            remainingDepth,
+            { from: fromSquare, to: toSquare },
+            CAPTURE_MOVE
+          )) return;
         }
       }
       return;
     }
-    for (let id = enemy + 3; id < enemy + 16; ++id) {
-      if (capturesTo(s, side2, ply, remaining, p.square[id])) return;
+    for (let pieceId = opponentSide + 3; pieceId < opponentSide + 16; ++pieceId) {
+      if (tryCapturesOnSquare(
+        state,
+        sideToMove,
+        ply,
+        remainingDepth,
+        position.squareOfPiece[pieceId]
+      )) return;
     }
-    if (remaining < 0 && s.stage[ply] >= 0) return;
-    for (let id = side2; id < side2 + 16; ++id) {
-      const from = p.square[id];
-      if (!valid(from)) continue;
-      for (let i = direction_index[id - 16]; directions[i]; ++i) {
-        const step = signed8(directions[i]);
-        let to = from;
+    if (remainingDepth < 0 && state.stage[ply] >= 0) return;
+    for (let pieceId = sideToMove; pieceId < sideToMove + 16; ++pieceId) {
+      const fromSquare = position.squareOfPiece[pieceId];
+      if (!isValidSquare(fromSquare)) continue;
+      for (let i = direction_index[pieceId - 16]; directions[i]; ++i) {
+        const stepDelta = toSignedByte(directions[i]);
+        let toSquare = fromSquare;
         do {
-          to += step;
-          if (!valid(to) || p.board[to]) break;
-          if (txcPseudo(p, from, to) && tryMove(s, side2, ply, remaining, { from, to }, 0)) return;
-        } while ((id & 15) >= 1 && (id & 15) <= 4);
+          toSquare += stepDelta;
+          if (!isValidSquare(toSquare) || position.board[toSquare]) break;
+          if (txcPseudo(position, fromSquare, toSquare) && tryMoveInSearch(
+            state,
+            sideToMove,
+            ply,
+            remainingDepth,
+            { from: fromSquare, to: toSquare },
+            QUIET_MOVE
+          )) return;
+        } while (pieceKind(pieceId) === ROOK2 || pieceKind(pieceId) === CANNON2);
       }
     }
   }
-  function node(s, side2, ply, remaining) {
-    nodeBody(s, side2, ply, remaining);
-  }
-  function rootPass(s, moves, remaining) {
-    const side2 = s.position.side;
-    s.stage[0] = -1;
-    s.value[0] = side2 === FC_RED ? 4096 : 61440;
-    s.followPv = 0;
-    s.already[0] = { ...NO_MOVE };
-    const best = s.pv[0][0];
-    if (valid(best.from)) {
-      s.followPv = 1;
-      tryMove(s, side2, 0, remaining, best, 1);
-      s.already[0] = best;
+  function searchRoot(state, rootMoves, remainingDepth) {
+    const sideToMove = state.position.sideToMove;
+    state.stage[0] = -1;
+    state.bestValues[0] = sideToMove === FC_RED ? 4096 : 61440;
+    state.followPrincipalVariation = 0;
+    state.triedMoves[0] = { ...NO_MOVE };
+    const previousBest = state.principalVariations[0][0];
+    if (isValidSquare(previousBest.from)) {
+      state.followPrincipalVariation = 1;
+      tryMoveInSearch(state, sideToMove, 0, remainingDepth, previousBest, NORMAL_MOVE);
+      state.triedMoves[0] = previousBest;
     }
-    for (const m of moves) tryMove(s, side2, 0, remaining, m, 1);
+    for (const move of rootMoves) {
+      tryMoveInSearch(state, sideToMove, 0, remainingDepth, move, NORMAL_MOVE);
+    }
   }
-  function txcSearch(p, depth) {
-    let result = { move: { ...NO_MOVE }, score: p.score, depth: 0, nodes: 0 };
+  function txcSearch(position, depth) {
+    let result = { bestMove: { ...NO_MOVE }, score: position.score, depth: 0, nodes: 0 };
     if (depth < 1 || depth > 4) return result;
-    const s = emptyState(p);
-    const moves = txcGenerate(p);
-    if (moves.length < 2) {
-      if (moves.length) result.move = moves[0];
+    const state = createSearchState(position);
+    const rootMoves = txcGenerate(position);
+    if (rootMoves.length < 2) {
+      if (rootMoves.length) result.bestMove = rootMoves[0];
       return result;
     }
-    s.bound[1] = p.side === FC_RED ? 3840 : 61696;
-    s.bound[0] = p.side === FC_RED ? 61696 : 3840;
+    const resetBounds = () => {
+      state.alphaBounds[1] = position.sideToMove === FC_RED ? 3840 : 61696;
+      state.alphaBounds[0] = position.sideToMove === FC_RED ? 61696 : 3840;
+    };
+    resetBounds();
     for (let iteration = 0; iteration < depth; ++iteration) {
-      const before = s.bound[1];
-      rootPass(s, moves, iteration);
-      if (before === s.bound[1]) {
-        s.bound[1] = p.side === FC_RED ? 3840 : 61696;
-        s.bound[0] = p.side === FC_RED ? 61696 : 3840;
-        rootPass(s, moves, iteration);
+      const previousBound = state.alphaBounds[1];
+      searchRoot(state, rootMoves, iteration);
+      if (previousBound === state.alphaBounds[1]) {
+        resetBounds();
+        searchRoot(state, rootMoves, iteration);
       }
       result = {
-        move: { ...s.pv[0][0] },
-        score: s.value[0] - 32768,
+        bestMove: { ...state.principalVariations[0][0] },
+        score: state.bestValues[0] - ZERO_SCORE_OFFSET,
         depth: iteration + 1,
-        nodes: s.nodes
+        nodes: state.nodes
       };
-      s.bound[1] = mask16(s.value[0] + (p.side === FC_RED ? -50 : 50));
+      state.alphaBounds[1] = toUint16(
+        state.bestValues[0] + (position.sideToMove === FC_RED ? -50 : 50)
+      );
     }
     return result;
   }
-  function fcSquareToSquare(sq) {
-    return (9 - sq % 12) * 9 + Math.floor(sq / 12);
+  function fcSquareToSquare(square) {
+    return (9 - square % 12) * 9 + Math.floor(square / 12);
   }
   function chooseFcMove(board2, side2, depth) {
-    const p = txcFromFen(toFen(board2, side2));
-    const r = txcSearch(p, depth);
-    if (!valid(r.move.from) || !valid(r.move.to)) {
-      const fallback = legalMoves(board2, side2);
-      if (fallback.length === 0) throw new Error("\u5F53\u524D\u65E0\u5408\u6CD5\u8D70\u6CD5\uFF0C\u6E38\u620F\u5DF2\u7ED3\u675F");
-      return { move: fallback[0], score: r.score, nodes: r.nodes };
+    const position = txcFromFen(toFen(board2, side2));
+    const result = txcSearch(position, depth);
+    if (!isValidSquare(result.bestMove.from) || !isValidSquare(result.bestMove.to)) {
+      const fallbackMoves = legalMoves(board2, side2);
+      if (fallbackMoves.length === 0) throw new Error("\u5F53\u524D\u65E0\u5408\u6CD5\u8D70\u6CD5\uFF0C\u6E38\u620F\u5DF2\u7ED3\u675F");
+      return { move: fallbackMoves[0], score: result.score, nodes: result.nodes };
     }
-    const from = fcSquareToSquare(r.move.from);
-    const to = fcSquareToSquare(r.move.to);
-    const legal2 = legalMoves(board2, side2);
-    const found = legal2.find((m) => m.from === from && m.to === to);
-    if (found) return { move: found, score: r.score, nodes: r.nodes };
-    return { move: legal2[0], score: r.score, nodes: r.nodes };
+    const from = fcSquareToSquare(result.bestMove.from);
+    const to = fcSquareToSquare(result.bestMove.to);
+    const legalMovesList = legalMoves(board2, side2);
+    const matchingMove = legalMovesList.find((m) => m.from === from && m.to === to);
+    if (matchingMove) return { move: matchingMove, score: result.score, nodes: result.nodes };
+    return { move: legalMovesList[0], score: result.score, nodes: result.nodes };
   }
 
   // src/ai.ts
@@ -5221,10 +5343,6 @@
   function sideAfterMoves(n) {
     return n % 2 === 0 ? RED : BLACK;
   }
-  function undoCount(player, historyLength, finished2, winner) {
-    const count = !finished2 || player === null ? 2 : winner === player ? 1 : 2;
-    return Math.min(count, historyLength);
-  }
   var colorName = (c) => c === RED ? "\u7EA2\u65B9" : "\u9ED1\u65B9";
   function winnerLabel(winner, player, reason) {
     if (winner === null) return reason === "draw" ? "\u548C\u68CB\uFF08\u81EA\u7136\u9650\u7740\uFF09" : "\u548C\u68CB";
@@ -5237,7 +5355,6 @@
   var ctx = canvas.getContext("2d");
   var statusBox = document.getElementById("status");
   var statusText = document.getElementById("statusText");
-  var undoBtn = document.getElementById("undo");
   var newBtn = document.getElementById("newGame");
   var hintBtn = document.getElementById("hint");
   var showResultBtn = document.getElementById("showResult");
@@ -5273,7 +5390,6 @@
   var rustOnline = false;
   var busy = false;
   var finished = false;
-  var gameWinner = null;
   var hintMove = null;
   var gameId = 0;
   var autoPlaying = false;
@@ -5307,9 +5423,9 @@
     toast.classList.add("show");
     window.setTimeout(() => toast.classList.remove("show"), 1600);
   }
-  function setStatus(text, kind2 = "") {
+  function setStatus(text, kind = "") {
     statusText.innerHTML = text;
-    statusBox.querySelector(".dot").className = `dot ${kind2}`;
+    statusBox.querySelector(".dot").className = `dot ${kind}`;
   }
   function draw() {
     ctx.fillStyle = "#e8c793";
@@ -5424,7 +5540,7 @@
     }
     if (history.length) {
       const last = history[history.length - 1];
-      for (const sq of [last.move.from, last.move.to]) {
+      for (const sq of [last.from, last.to]) {
         ctx.beginPath();
         ctx.strokeStyle = "#d9a441";
         ctx.lineWidth = 2;
@@ -5441,8 +5557,6 @@
         ctx.stroke();
       }
     }
-  }
-  function renderMoves() {
   }
   function updateModeUI() {
     document.querySelectorAll(".human-only").forEach((el) => el.classList.toggle("hidden", mode === "ai"));
@@ -5475,14 +5589,11 @@
     legal = [];
     busy = false;
     finished = false;
-    gameWinner = null;
     hintMove = null;
     history = [];
     autoPlaying = mode === "ai";
     updateModeUI();
     draw();
-    renderMoves();
-    undoBtn.disabled = true;
     if (mode === "ai") {
       setStatus(`AI \u5BF9\u6218\uFF1A\u7EA2\u68CB AI \u5C06\u5728 ${stepLabel()}\u540E\u843D\u5B50`, "wait");
       scheduleAuto();
@@ -5494,23 +5605,19 @@
     }
     if (message) showToast(message);
   }
-  function applyMove(move, mover) {
-    const notation = moveToChinese(board, move);
-    history.push({ board: board.slice(), move, notation, mover });
+  function applyMove(move) {
+    history.push(move);
     doMove(board, move);
     side = sideAfterMoves(history.length);
     selected = null;
     legal = [];
     hintMove = null;
     draw();
-    renderMoves();
-    undoBtn.disabled = history.length < 2;
   }
   function checkEnd() {
     const st = gameStatus(board, side);
     if (!st.over) return false;
     finished = true;
-    gameWinner = st.winner;
     if (mode === "ai") {
       stopAuto();
       recordFinishedGame(history.length);
@@ -5532,7 +5639,7 @@
       const result = await chooseMove(board, mover, rustOnline, difficulty);
       if (result.backend === "typescript" && rustOnline) rustOnline = false;
       if (myGame !== gameId) return;
-      applyMove(result.move, mover);
+      applyMove(result.move);
       busy = false;
       if (checkEnd()) return;
       if (mode === "ai") {
@@ -5580,7 +5687,7 @@
       draw();
       return;
     }
-    applyMove(move, playerColor);
+    applyMove(move);
     if (checkEnd()) return;
     void aiTurn();
   });
@@ -5606,34 +5713,6 @@
     });
   });
   newBtn.addEventListener("click", () => resetGame(mode === "ai" ? "AI \u5BF9\u6218\u91CD\u65B0\u5F00\u59CB" : "\u65B0\u5F00\u4E00\u5C40"));
-  undoBtn.addEventListener("click", () => {
-    if (busy || history.length === 0) return;
-    if (mode === "ai") stopAuto();
-    gameId++;
-    const times = mode === "ai" ? Math.min(2, history.length) : undoCount(playerColor, history.length, finished, gameWinner);
-    for (let i = 0; i < times && history.length > 0; i++) {
-      const h = history.pop();
-      board = h.board;
-    }
-    side = sideAfterMoves(history.length);
-    finished = false;
-    gameWinner = null;
-    hintMove = null;
-    selected = null;
-    legal = [];
-    draw();
-    renderMoves();
-    undoBtn.disabled = history.length < 2;
-    if (mode === "ai") {
-      setStatus("AI \u5BF9\u6218\u5DF2\u6682\u505C\uFF0C\u70B9\u51FB\u300C\u7EE7\u7EED\u300D\u6062\u590D", "wait");
-    } else if (side !== playerColor) {
-      setStatus("AI \u601D\u8003\u4E2D\u2026", "wait");
-      void aiTurn();
-    } else {
-      setStatus(`\u8F6E\u5230\u4F60\u843D\u5B50\uFF08${colorName2(side)}\uFF09`);
-    }
-    showToast(`\u5DF2\u6094 ${times} \u624B`);
-  });
   hintBtn.addEventListener("click", async () => {
     if (mode !== "human" || busy || finished) return;
     busy = true;
@@ -5677,7 +5756,7 @@
         const result = await chooseMove(board, mover, rustOnline, difficulty);
         if (myGame !== gameId) return;
         if (result.backend === "typescript" && rustOnline) rustOnline = false;
-        applyMove(result.move, mover);
+        applyMove(result.move);
         if (checkEnd()) break;
         await new Promise((r) => setTimeout(r, 0));
       }

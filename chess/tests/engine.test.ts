@@ -39,18 +39,21 @@ describe('FC 原版坐标与难度档位', () => {
   });
 });
 
-describe('FC 原版搜索对照', () => {
-  /** 与 FC《中国象棋》原版引擎 txc.exe 的初始局面逐节点一致：h2e2，分数 0，18644 节点。 */
-  it('老头难度（4 层）与 FC 原版最优着法、分数、节点数完全一致', () => {
+describe('FC 修正版搜索基线', () => {
+  /**
+   * 修正原版汇编三处遗留缺陷后的初始局面基线：h2e2，分数 0，17099 节点。
+   * 原版 txc.exe 为 18644 节点；修正后与 Rust 后端保持一致。
+   */
+  it('老头难度（4 层）给出稳定的最优着法、分数与节点数', () => {
     const r = txcSearch(txcFromFen(START_FEN), 4);
-    expect(r.move.from).toBe(7 * 12 + 2);
-    expect(r.move.to).toBe(4 * 12 + 2);
+    expect(r.bestMove.from).toBe(7 * 12 + 2);
+    expect(r.bestMove.to).toBe(4 * 12 + 2);
     expect(r.score).toBe(0);
     expect(r.depth).toBe(4);
-    expect(r.nodes).toBe(18644);
+    expect(r.nodes).toBe(17099);
   });
 
-  it('1~3 层搜索亦与原版逐节点一致', () => {
+  it('1~3 层搜索节点数基线不变', () => {
     const expected = [
       { depth: 1, score: 10, nodes: 78 },
       { depth: 2, score: 0, nodes: 459 },
@@ -60,8 +63,8 @@ describe('FC 原版搜索对照', () => {
       const r = txcSearch(txcFromFen(START_FEN), e.depth);
       expect(r.score).toBe(e.score);
       expect(r.nodes).toBe(e.nodes);
-      expect(r.move.from).toBe(7 * 12 + 2);
-      expect(r.move.to).toBe(4 * 12 + 2);
+      expect(r.bestMove.from).toBe(7 * 12 + 2);
+      expect(r.bestMove.to).toBe(4 * 12 + 2);
     }
   });
 

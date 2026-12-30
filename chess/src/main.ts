@@ -1,14 +1,13 @@
 import { chooseMove, DEFAULT_DIFFICULTY, DIFFICULTY_DEPTH, DIFFICULTY_LABEL, normalizeDifficulty, probeBackend, Difficulty } from './ai.js';
 import { doMove, initialBoard } from './board.js';
 import { gameStatus, legalMoves, moveToChinese } from './moves.js';
-import { sideAfterMoves, undoCount, winnerLabel } from './session.js';
+import { sideAfterMoves, winnerLabel } from './session.js';
 import { BLACK, Board, Color, EMPTY, Move, RED, colorOf, rc } from './types.js';
 
 const canvas = document.getElementById('board') as HTMLCanvasElement;
 const ctx = canvas.getContext('2d')!;
 const statusBox = document.getElementById('status')!;
 const statusText = document.getElementById('statusText')!;
-const undoBtn = document.getElementById('undo') as HTMLButtonElement;
 const newBtn = document.getElementById('newGame') as HTMLButtonElement;
 const hintBtn = document.getElementById('hint') as HTMLButtonElement;
 const showResultBtn = document.getElementById('showResult') as HTMLButtonElement;
@@ -36,13 +35,12 @@ let difficulty: Difficulty = DEFAULT_DIFFICULTY;
 let rustOnline = false;
 let busy = false;
 let finished = false;
-let gameWinner: Color | null = null;
 let hintMove: Move | null = null;
 let gameId = 0;
 let autoPlaying = false;
 let autoTimer: number | undefined;
 let fastForwarding = false; // 显示结果时的快速推演进行中
-let history: { board: Board; move: Move; notation: string; mover: Color }[] = [];
+let history: Move[] = [];
 
 // AI 对战步数统计：不设上限，仅累计并展示
 let finishedGames = 0;
@@ -101,7 +99,7 @@ function setStatus(text: string, kind: '' | 'wait' | 'over' = ''): void {
 
 /**
  * 重绘整块画布：先画棋盘线和九宫斜线，再画炮位/兵位标记、可落点与选中框，最后画棋子、最近一步和提示。
- * 采用全量重绘而非增量擦除，因为状态变化（选子、提示、悔棋）通常涉及多个位置。
+ * 采用全量重绘而非增量擦除，因为状态变化（选子、提示、落子）通常涉及多个位置。
  */
 function draw(): void {
   ctx.fillStyle = '#e8c793';
@@ -182,7 +180,7 @@ function draw(): void {
   // 最近一步
   if (history.length) {
     const last = history[history.length - 1];
-    for (const sq of [last.move.from, last.move.to]) {
+    for (const sq of [last.from, last.to]) {
       ctx.beginPath(); ctx.strokeStyle = '#d9a441'; ctx.lineWidth = 2;
       ctx.arc(px(sq % 9), py((sq / 9) | 0), 29, 0, Math.PI * 2); ctx.stroke();
     }
@@ -195,9 +193,6 @@ function draw(): void {
     }
   }
 }
-
-/** 棋谱面板已移除，这里保留空实现以兼容原有调用点。 */
-function renderMoves(): void { /* 棋谱面板已移除 */ }
 
 /** 当前使用的引擎标签，用于区分 Rust 后端与浏览器内置引擎。 */
 function backendTag(): string {
@@ -239,11 +234,10 @@ function resetGame(message?: string): void {
   if (autoTimer !== undefined) { clearTimeout(autoTimer); autoTimer = undefined; }
   board = initialBoard();
   side = RED;
-  selected = null; legal = []; busy = false; finished = false; gameWinner = null; hintMove = null; history = [];
+  selected = null; legal = []; busy = false; finished = false; hintMove = null; history = [];
   autoPlaying = mode === 'ai';
   updateModeUI();
-  draw(); renderMoves();
-  undoBtn.disabled = true;
+  draw();
 
   if (mode === 'ai') {
     setStatus(`AI 对战：红棋 AI 将在 ${stepLabel()}后落子`, 'wait');
@@ -258,19 +252,16 @@ function resetGame(message?: string): void {
 }
 
 /**
- * 执行一步棋：先把走子前棋盘快照压入历史（供悔棋复原），再落子并切换到下一手。
+ * 执行一步棋：落子并切换到下一手，把走法记入历史用于高亮最近一步与统计手数。
  * 手数由历史长度推导，因此 side 不需要单独计数。
  * @param move 要落下的走法
- * @param mover 落子方
  */
-function applyMove(move: Move, mover: Color): void {
-  const notation = moveToChinese(board, move);
-  history.push({ board: board.slice(), move, notation, mover });
+function applyMove(move: Move): void {
+  history.push(move);
   doMove(board, move);
   side = sideAfterMoves(history.length);
   selected = null; legal = []; hintMove = null;
-  draw(); renderMoves();
-  undoBtn.disabled = history.length < 2;
+  draw();
 }
 
 /**
@@ -281,7 +272,6 @@ function checkEnd(): boolean {
   const st = gameStatus(board, side);
   if (!st.over) return false;
   finished = true;
-  gameWinner = st.winner;
   if (mode === 'ai') {
     stopAuto();
     recordFinishedGame(history.length);
@@ -294,12 +284,12 @@ function checkEnd(): boolean {
 
 /**
  * 异步让 AI 走一步：先延迟一点让界面有机会显示「思考中」，再调用统一选点接口并落子。
- * gameId 在等待/思考后都要复核，确保期间发生的新开一局或悔棋不会被旧结果覆盖；
+ * gameId 在等待/思考后都要复核，确保期间发生的新开一局不会被旧结果覆盖；
  * 后端实际回退到 TS 时同步修正 rustOnline，后续不再徒劳请求后端。
  */
 async function aiTurn(): Promise<void> {
   if (finished || busy) return;
-  // 记录本次思考所属对局，中途新开/悔棋会使它失效
+  // 记录本次思考所属对局，中途新开会使它失效
   const myGame = gameId;
   const mover = side;
   busy = true;
@@ -312,7 +302,7 @@ async function aiTurn(): Promise<void> {
     // 后端请求失败时框架已回退，需同步状态避免每步都超时等待
     if (result.backend === 'typescript' && rustOnline) rustOnline = false;
     if (myGame !== gameId) return;
-    applyMove(result.move, mover);
+    applyMove(result.move);
     busy = false;
     if (checkEnd()) return;
     if (mode === 'ai') {
@@ -355,7 +345,7 @@ canvas.addEventListener('click', (e) => {
   }
   const move = legal.find(m => m.to === sq);
   if (!move) { selected = null; legal = []; draw(); return; }
-  applyMove(move, playerColor);
+  applyMove(move);
   if (checkEnd()) return;
   void aiTurn();
 });
@@ -389,36 +379,6 @@ document.querySelectorAll<HTMLElement>('.level[data-difficulty]').forEach(el => 
 
 /** 新开一局按钮：按当前模式给出不同提示。 */
 newBtn.addEventListener('click', () => resetGame(mode === 'ai' ? 'AI 对战重新开始' : '新开一局'));
-
-/**
- * 悔棋按钮：人机模式按 undoCount 弹 1~2 手（玩家胜只弹自己最后一手），AI 模式固定弹 2 手并暂停自动对战。
- * 直接把历史中保存的棋盘快照写回，避免逐手反算。
- */
-undoBtn.addEventListener('click', () => {
-  if (busy || history.length === 0) return;
-  if (mode === 'ai') stopAuto();
-  gameId++;
-  const times = mode === 'ai'
-    ? Math.min(2, history.length)
-    : undoCount(playerColor, history.length, finished, gameWinner);
-  for (let i = 0; i < times && history.length > 0; i++) {
-    const h = history.pop()!;
-    board = h.board;
-  }
-  side = sideAfterMoves(history.length);
-  finished = false; gameWinner = null; hintMove = null; selected = null; legal = [];
-  draw(); renderMoves();
-  undoBtn.disabled = history.length < 2;
-  if (mode === 'ai') {
-    setStatus('AI 对战已暂停，点击「继续」恢复', 'wait');
-  } else if (side !== playerColor) {
-    setStatus('AI 思考中…', 'wait');
-    void aiTurn();
-  } else {
-    setStatus(`轮到你落子（${colorName(side)}）`);
-  }
-  showToast(`已悔 ${times} 手`);
-});
 
 /** 提示按钮：调用与 AI 相同的选点逻辑，只高亮建议走法而不实际落子。 */
 hintBtn.addEventListener('click', async () => {
@@ -472,7 +432,7 @@ async function fastForwardToEnd(): Promise<void> {
       const result = await chooseMove(board, mover, rustOnline, difficulty);
       if (myGame !== gameId) return;
       if (result.backend === 'typescript' && rustOnline) rustOnline = false;
-      applyMove(result.move, mover);
+      applyMove(result.move);
       if (checkEnd()) break; // checkEnd 已写入胜负状态（红方/黑方获胜）
       await new Promise(r => setTimeout(r, 0)); // 让出主线程以刷新画面
     }

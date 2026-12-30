@@ -45,7 +45,7 @@ fn main() {
             }
             let r = txc_search(&mut p, depth);
             println!("bestmove {}{}{}{} score_red {} depth {} nodes {}",
-                r.mv.from / 12, r.mv.from % 12, r.mv.to / 12, r.mv.to % 12, r.score, r.depth, r.nodes);
+                r.best_move.from / 12, r.best_move.from % 12, r.best_move.to / 12, r.best_move.to % 12, r.score, r.depth, r.nodes);
         }
         "simulate" => {
             let games: usize = arg("--games", "100").parse().unwrap_or(100);
@@ -110,7 +110,7 @@ fn main() {
             let n = txc_generate(&mut p).len();
             let r = txc_search(&mut p, 4);
             println!("[selftest] 原版初始局面合法走法 {} 个, FC 4 层最优着法 {}{}->{}{}, score_red {}, nodes {}",
-                n, r.mv.from / 12, r.mv.from % 12, r.mv.to / 12, r.mv.to % 12, r.score, r.nodes);
+                n, r.best_move.from / 12, r.best_move.from % 12, r.best_move.to / 12, r.best_move.to % 12, r.score, r.nodes);
             println!("[selftest] 本项目 90 格合法走法 {} 个", legal_moves(&mut b.clone(), side).len());
         }
         _ => {

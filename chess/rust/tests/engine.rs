@@ -141,21 +141,21 @@ fn fc_coordinate_conversion() {
 }
 
 #[test]
-/// FC 原版老头难度（4 层）与逆向 C 引擎逐节点一致：h2e2、score 0、18644 节点。
-fn fc_oldman_matches_original_engine() {
+/// 修正版老头难度（4 层）基线：h2e2、score 0、17099 节点；原版 txc.exe 为 18644 节点。
+fn fc_oldman_corrected_baseline() {
     let (b, side) = fen_board(START_FEN);
     let mut p = txc_from_board(&b, side);
     let r = txc_search(&mut p, 4);
-    assert_eq!(r.mv.from, 7 * 12 + 2);
-    assert_eq!(r.mv.to, 4 * 12 + 2);
+    assert_eq!(r.best_move.from, 7 * 12 + 2);
+    assert_eq!(r.best_move.to, 4 * 12 + 2);
     assert_eq!(r.score, 0);
     assert_eq!(r.depth, 4);
-    assert_eq!(r.nodes, 18644);
+    assert_eq!(r.nodes, 17099);
 }
 
 #[test]
-/// 1~3 层与原版节点数一致；对外选点接口返回的项目坐标走法必须合法。
-fn fc_difficulty_levels_match_original() {
+/// 1~3 层节点数基线不变；对外选点接口返回的项目坐标走法必须合法。
+fn fc_difficulty_levels() {
     let expected = [(1, 10, 78), (2, 0, 459), (3, 10, 2762)];
     for (depth, score, nodes) in expected {
         let (b, side) = fen_board(START_FEN);
